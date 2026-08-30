@@ -46,6 +46,10 @@ IS_LINUX = sys.platform.startswith("linux")
 
 USE_COLOR = sys.stdout.isatty() and not os.environ.get("NO_COLOR")
 
+# Set by --visible-token, for terminals where pasting into a hidden prompt
+# does not work and the reader cannot tell whether anything arrived.
+VISIBLE_TOKEN = False
+
 
 def paint(text: str, code: str) -> str:
     return f"\033[{code}m{text}\033[0m" if USE_COLOR else text
@@ -89,6 +93,8 @@ def ask_secret(prompt: str) -> str:
     The token is a password to this machine, and a terminal transcript is easy
     to screenshot or share while asking for help - so it must never appear.
     """
+    if VISIBLE_TOKEN:
+        return ask(prompt)
     try:
         return getpass.getpass(f"  {prompt}: ").strip()
     except (EOFError, KeyboardInterrupt):
@@ -413,9 +419,24 @@ def prompt_token(existing: str) -> str:
 
     info("In Telegram, open @BotFather, send /newbot, and copy the token it gives you.")
     info("It looks like  7123456789:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw")
+    if not VISIBLE_TOKEN:
+        info("Typing stays hidden, so the screen will not change as you paste.")
+        info("In PowerShell, RIGHT-CLICK pastes. Then press Enter even though")
+        info("nothing appears - if the token arrived, the next line confirms it.")
+
+    empties = 0
     while True:
         token = ask_secret("Paste the token (it will not be shown)")
         if not token:
+            empties += 1
+            bad("Nothing was received.")
+            if empties == 1:
+                info("Try right-click to paste instead of Ctrl+V, then press Enter.")
+            else:
+                info("Paste does not seem to reach this prompt. Cancel with Ctrl+C")
+                info("and run:  py setup.py --visible-token")
+                info("That shows the token as you paste it - clear the screen")
+                info("afterwards with Clear-Host, and do not screenshot the window.")
             continue
         if ":" not in token:
             bad("That does not look like a token - it should contain a colon.")
@@ -617,7 +638,15 @@ def run_check() -> int:
 def main() -> int:
     parser = argparse.ArgumentParser(description="Set up the Telegram -> Claude Code bridge.")
     parser.add_argument("--check", action="store_true", help="verify without changing anything")
+    parser.add_argument(
+        "--visible-token",
+        action="store_true",
+        help="show the token as you type it, for terminals where pasting into a hidden prompt fails",
+    )
     args = parser.parse_args()
+
+    global VISIBLE_TOKEN
+    VISIBLE_TOKEN = args.visible_token
 
     print()
     print(paint("  Telegram -> Claude Code bridge, setup", "1;36"))

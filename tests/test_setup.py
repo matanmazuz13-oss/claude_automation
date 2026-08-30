@@ -26,6 +26,9 @@ sys.path.insert(0, str(REPO))
 
 import setup as wiz  # noqa: E402
 
+# Captured before any test stub replaces them.
+PRISTINE_ASK_SECRET = wiz.ask_secret
+
 failures: list[str] = []
 
 
@@ -273,6 +276,32 @@ try:
 finally:
     sys.stdout = real_stdout
 check("--check rejects an empty allowlist", check_code == 1, captured.getvalue()[-400:])
+
+# An empty paste must say so and re-prompt, not silently loop - "nothing
+# happens" is exactly what a hidden prompt looks like when it is working.
+import io as _io
+tries = iter(["", "", "8123456789:AAtestTokenForTheWizard"])
+wiz.ask_secret = lambda prompt: next(tries)
+wiz.ask_yes = lambda prompt, default=True: default
+cap = _io.StringIO()
+sys.stdout = cap
+try:
+    got = wiz.prompt_token("")
+finally:
+    sys.stdout = real_stdout
+msg = cap.getvalue()
+check("empty paste is reported", msg.count("Nothing was received") == 2, msg[-300:])
+check("first empty suggests right-click", "right-click" in msg, msg[-300:])
+check("second empty offers --visible-token", "--visible-token" in msg, msg[-300:])
+check("prompt still returns the token", got == "8123456789:AAtestTokenForTheWizard", got)
+check("hidden-input hint shown up front", "will not change as you paste" in msg)
+
+# --visible-token routes through the plain prompt instead of getpass.
+wiz.ask_secret = PRISTINE_ASK_SECRET
+wiz.VISIBLE_TOKEN = True
+wiz.ask = lambda prompt, default="": "visible-path-token"
+check("visible mode uses the plain prompt", wiz.ask_secret("x") == "visible-path-token")
+wiz.VISIBLE_TOKEN = False
 
 srv.shutdown()
 wiz.telegram = real_telegram
