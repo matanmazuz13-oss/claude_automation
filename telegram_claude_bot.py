@@ -31,6 +31,9 @@ import urllib.request
 import uuid
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import sysmon  # noqa: E402  (local module, must follow the path setup above)
+
 # --------------------------------------------------------------------------
 # Configuration
 # --------------------------------------------------------------------------
@@ -149,7 +152,14 @@ def send_chat_action(chat_id: str, action: str = "typing") -> None:
     api_call("sendChatAction", {"chat_id": chat_id, "action": action}, timeout=15)
 
 
-def send_document(chat_id: str, filename: str, content: bytes, caption: str = "") -> None:
+def upload(
+    method: str,
+    field: str,
+    chat_id: str,
+    filename: str,
+    content: bytes,
+    caption: str = "",
+) -> bool:
     """Upload a file using a hand-rolled multipart/form-data body."""
     boundary = f"----tgclaude{uuid.uuid4().hex}"
     parts: list[bytes] = []
@@ -166,23 +176,40 @@ def send_document(chat_id: str, filename: str, content: bytes, caption: str = ""
 
     mime = mimetypes.guess_type(filename)[0] or "application/octet-stream"
     parts.append(
-        f'--{boundary}\r\nContent-Disposition: form-data; name="document"; '
+        f'--{boundary}\r\nContent-Disposition: form-data; name="{field}"; '
         f'filename="{filename}"\r\nContent-Type: {mime}\r\n\r\n'.encode("utf-8")
     )
     parts.append(content)
     parts.append(f"\r\n--{boundary}--\r\n".encode("utf-8"))
 
-    body = b"".join(parts)
     req = urllib.request.Request(
-        f"{API_BASE}/sendDocument",
-        data=body,
+        f"{API_BASE}/{method}",
+        data=b"".join(parts),
         headers={"Content-Type": f"multipart/form-data; boundary={boundary}"},
     )
     try:
-        urllib.request.urlopen(req, timeout=120).read()
+        urllib.request.urlopen(req, timeout=180).read()
+        return True
     except (urllib.error.URLError, OSError) as exc:
-        log.warning("sendDocument failed: %s", exc)
-        send_message(chat_id, "(failed to upload the full output as a file)")
+        log.warning("%s failed: %s", method, exc)
+        return False
+
+
+def send_document(chat_id: str, filename: str, content: bytes, caption: str = "") -> None:
+    if not upload("sendDocument", "document", chat_id, filename, content, caption):
+        send_message(chat_id, "(failed to upload the file)")
+
+
+def send_photo(chat_id: str, filename: str, content: bytes, caption: str = "") -> None:
+    """Send an image inline, falling back to a file if Telegram rejects it.
+
+    sendPhoto re-encodes and caps dimensions, which a very large screenshot can
+    trip over; sending the original bytes as a document always works.
+    """
+    if upload("sendPhoto", "photo", chat_id, filename, content, caption):
+        return
+    log.info("sendPhoto rejected the image, retrying as a document")
+    send_document(chat_id, filename, content, caption)
 
 
 def send_long(chat_id: str, text: str, filename_hint: str = "claude-output") -> None:
@@ -540,15 +567,22 @@ def run_claude(job: Job) -> None:
 
 HELP = """Send me any instruction and I will run it as a Claude Code task on this computer.
 
-Commands:
+Watching the machine:
+/screenshot - a picture of the screen right now
+/sys - uptime, CPU, memory, disk, battery
+/ps - the busiest processes
+
+Running tasks:
+/status - show what is running right now
+/queue - how many tasks are waiting
+/stop - cancel the running task
+/new - start a fresh conversation (forget context)
+
+Setup:
 /help - this message
 /id - show this chat's id (needed for ALLOWED_CHAT_IDS)
 /pwd - show the current working directory
 /cd <path> - change the working directory
-/new - start a fresh conversation (forget context)
-/status - show what is running right now
-/stop - cancel the running task
-/queue - how many tasks are waiting
 
 Anything that is not a command is sent straight to Claude Code."""
 
@@ -640,9 +674,33 @@ def handle_command(chat_id: str, text: str) -> bool:
             send_message(chat_id, "Stopping...")
         else:
             send_message(chat_id, "Nothing is running.")
+
+    # Machine observation. These shell out, so they run off the polling thread
+    # to keep the bot answering while they work.
+    elif cmd in ("sys", "system"):
+        spawn(lambda: send_message(chat_id, sysmon.system_report(entry.get("work_dir"))))
+    elif cmd in ("ps", "top"):
+        spawn(lambda: send_long(chat_id, sysmon.process_list(), "processes"))
+    elif cmd in ("screenshot", "screen", "shot"):
+        spawn(lambda: do_screenshot(chat_id))
+
     else:
         return False
     return True
+
+
+def spawn(fn) -> None:
+    threading.Thread(target=fn, daemon=True).start()
+
+
+def do_screenshot(chat_id: str) -> None:
+    send_chat_action(chat_id, "upload_photo")
+    image, error = sysmon.screenshot()
+    if image is None:
+        send_message(chat_id, error or "Screenshot failed.")
+        return
+    stamp = time.strftime("%Y-%m-%d %H:%M:%S")
+    send_photo(chat_id, "screen.png", image, caption=stamp)
 
 
 def handle_message(message: dict) -> None:

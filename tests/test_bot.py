@@ -18,6 +18,7 @@ import importlib
 import json
 import os
 import pathlib
+import socket
 import socketserver
 import stat
 import sys
@@ -83,6 +84,7 @@ STALE = write_fake_claude(
 
 sent: list[tuple[str, dict]] = []
 pending: list[dict] = []
+reject: set[str] = set()   # API methods the fake server should refuse
 lock = threading.Lock()
 msg_seq = [1000]
 
@@ -100,6 +102,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
             payload = {"_multipart_bytes": len(raw)}
         with lock:
             sent.append((method, payload))
+
+        if method in reject:
+            body = json.dumps({"ok": False, "description": "rejected by test"}).encode()
+            self.send_response(400)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
 
         if method == "getMe":
             result: object = {"username": "test_bot", "id": 1}
@@ -320,6 +331,56 @@ check("retried exactly twice", len(attempts) == 2, attempts)
 check("first attempt used --resume", bool(attempts) and "--resume" in attempts[0])
 check("retry dropped --resume", len(attempts) > 1 and "--resume" not in attempts[1])
 check("new session id stored after recovery", read_state()["555"]["session_id"] == "s-new", read_state())
+
+# --------------------------------------------------------------------------
+# Machine observation commands
+# --------------------------------------------------------------------------
+
+push(555, "/help")
+snap = wait_for(lambda s: any("/screenshot" in t for t in texts(s)))
+help_text = next((t for t in texts(snap) if "/screenshot" in t), "")
+check("/help lists the watch commands", all(c in help_text for c in ("/screenshot", "/sys", "/ps")))
+check("/help fits in one message", 0 < len(help_text) < 4000, len(help_text))
+
+push(555, "/sys")
+snap = wait_for(lambda s: any(socket.gethostname() in t for t in texts(s)), timeout=40)
+check("/sys reports the machine", any(socket.gethostname() in t for t in texts(snap)), texts(snap)[-2:])
+
+push(555, "/ps")
+snap = wait_for(lambda s: any("%CPU" in t or "CPU(s)" in t for t in texts(s)), timeout=40)
+check("/ps lists processes", any("%CPU" in t or "CPU(s)" in t for t in texts(snap)), texts(snap)[-2:])
+
+# A real capture cannot be assumed (CI and containers are headless), so drive
+# both branches with a stubbed sysmon.screenshot.
+PNG = b"\x89PNG\r\n\x1a\n" + b"fake image bytes" * 40
+real_screenshot = bot.sysmon.screenshot
+
+bot.sysmon.screenshot = lambda: (PNG, "")
+push(555, "/screenshot")
+snap = wait_for(lambda s: any(m == "sendPhoto" for m, _ in s), timeout=30)
+check("/screenshot sends a photo", any(m == "sendPhoto" for m, _ in snap))
+check("upload_photo action sent", any(p.get("action") == "upload_photo" for m, p in snap if m == "sendChatAction"))
+
+# If Telegram refuses the photo, the bytes must still reach the user as a file.
+mark = len(sent)
+reject.add("sendPhoto")
+push(555, "/screenshot")
+snap = wait_for(lambda s: any(m == "sendDocument" for m, _ in s[mark:]), timeout=30)
+check("a rejected photo falls back to a document", any(m == "sendDocument" for m, _ in snap[mark:]))
+reject.discard("sendPhoto")
+
+bot.sysmon.screenshot = lambda: (None, "No display found (DISPLAY and WAYLAND_DISPLAY are both unset).")
+push(555, "/screenshot")
+snap = wait_for(lambda s: any("No display found" in t for t in texts(s)), timeout=30)
+check("a failed screenshot explains itself", any("No display found" in t for t in texts(snap)))
+
+bot.sysmon.screenshot = real_screenshot
+
+# The watch commands must not be reachable from an unauthorized chat.
+mark = len(sent)
+push(999, "/screenshot")
+snap = wait_for(lambda s: any("private" in t for t in texts(s[mark:])), timeout=15)
+check("unauthorized chat cannot screenshot", not any(m == "sendPhoto" for m, _ in snap[mark:]))
 
 srv.shutdown()
 print()

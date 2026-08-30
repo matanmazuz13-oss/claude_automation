@@ -1,0 +1,420 @@
+"""
+Read-only machine observation for the Telegram bridge.
+
+Answers "what is my computer doing right now" without going through Claude:
+a screenshot, a system summary, and the busiest processes. Uses only tools
+that ship with each OS, so there is nothing to install.
+
+Every function returns text (or bytes) that is safe to send straight to a
+chat, and explains itself when something is unavailable rather than raising.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import platform
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+IS_WINDOWS = os.name == "nt"
+IS_MAC = sys.platform == "darwin"
+IS_LINUX = sys.platform.startswith("linux")
+
+
+def _run(cmd: list[str], timeout: int = 25) -> tuple[int, str, str]:
+    """Run a command, never raising. Returns (returncode, stdout, stderr)."""
+    try:
+        proc = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout,
+        )
+        return proc.returncode, proc.stdout.strip(), proc.stderr.strip()
+    except FileNotFoundError:
+        return 127, "", f"{cmd[0]}: not found"
+    except subprocess.TimeoutExpired:
+        return 124, "", f"{cmd[0]}: timed out after {timeout}s"
+    except OSError as exc:
+        return 1, "", str(exc)
+
+
+def _powershell(script: str, timeout: int = 25) -> tuple[int, str, str]:
+    return _run(
+        [
+            "powershell",
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-Command",
+            script,
+        ],
+        timeout=timeout,
+    )
+
+
+def human_bytes(num: float) -> str:
+    for unit in ("B", "KB", "MB", "GB", "TB"):
+        if abs(num) < 1024 or unit == "TB":
+            return f"{num:.0f}{unit}" if unit == "B" else f"{num:.1f}{unit}"
+        num /= 1024
+    return f"{num:.1f}TB"
+
+
+def human_duration(seconds: float) -> str:
+    seconds = int(max(seconds, 0))
+    days, rem = divmod(seconds, 86400)
+    hours, rem = divmod(rem, 3600)
+    minutes = rem // 60
+    if days:
+        return f"{days}d {hours}h {minutes}m"
+    if hours:
+        return f"{hours}h {minutes}m"
+    return f"{minutes}m"
+
+
+# --------------------------------------------------------------------------
+# Screenshot
+# --------------------------------------------------------------------------
+
+WINDOWS_SHOT = r"""
+Add-Type -AssemblyName System.Windows.Forms
+Add-Type -AssemblyName System.Drawing
+$area = [System.Windows.Forms.SystemInformation]::VirtualScreen
+$bmp = New-Object System.Drawing.Bitmap($area.Width, $area.Height)
+$gfx = [System.Drawing.Graphics]::FromImage($bmp)
+$gfx.CopyFromScreen($area.Location, [System.Drawing.Point]::Empty, $area.Size)
+$bmp.Save('{path}', [System.Drawing.Imaging.ImageFormat]::Png)
+$gfx.Dispose(); $bmp.Dispose()
+"""
+
+# Tried in order; the first one installed wins.
+LINUX_SHOT_TOOLS = [
+    ("grim", ["grim", "{path}"]),                          # wayland
+    ("gnome-screenshot", ["gnome-screenshot", "-f", "{path}"]),
+    ("spectacle", ["spectacle", "-b", "-n", "-o", "{path}"]),
+    ("scrot", ["scrot", "-o", "{path}"]),
+    ("maim", ["maim", "{path}"]),
+    ("import", ["import", "-window", "root", "{path}"]),   # imagemagick
+]
+
+
+def screenshot() -> tuple[bytes | None, str]:
+    """Capture the screen. Returns (png_bytes, error_message)."""
+    tmp = Path(tempfile.gettempdir()) / f"tgclaude-shot-{os.getpid()}-{int(time.time())}.png"
+    try:
+        if IS_WINDOWS:
+            code, _, err = _powershell(WINDOWS_SHOT.replace("{path}", str(tmp)), timeout=40)
+            if code != 0 and not tmp.exists():
+                return None, (
+                    "Screenshot failed.\n"
+                    "This works only when the bot runs in your own logged-in desktop "
+                    "session. A service set to 'run whether user is logged on or not' "
+                    "has no screen to capture.\n"
+                    f"{err[:300]}"
+                )
+
+        elif IS_MAC:
+            code, _, err = _run(["screencapture", "-x", "-t", "png", str(tmp)], timeout=40)
+            if code != 0 and not tmp.exists():
+                return None, (
+                    "Screenshot failed.\n"
+                    "macOS needs Screen Recording permission for whatever launched the "
+                    "bot: System Settings -> Privacy & Security -> Screen Recording. "
+                    "Add Terminal (or Python), then restart the bot.\n"
+                    f"{err[:300]}"
+                )
+
+        elif IS_LINUX:
+            if not os.environ.get("DISPLAY") and not os.environ.get("WAYLAND_DISPLAY"):
+                return None, (
+                    "No display found (DISPLAY and WAYLAND_DISPLAY are both unset).\n"
+                    "A background service does not inherit your graphical session. Add "
+                    "Environment=DISPLAY=:0 to the systemd unit, or run the bot from a "
+                    "terminal inside your desktop session."
+                )
+            tried = []
+            for name, template in LINUX_SHOT_TOOLS:
+                if not shutil.which(name):
+                    tried.append(name)
+                    continue
+                code, _, err = _run([p.replace("{path}", str(tmp)) for p in template], timeout=40)
+                if code == 0 and tmp.exists() and tmp.stat().st_size:
+                    break
+                tried.append(f"{name} (failed: {err[:80]})")
+            else:
+                return None, (
+                    "No working screenshot tool found. Install one, e.g.:\n"
+                    "  sudo apt install gnome-screenshot\n"
+                    "  sudo apt install scrot\n"
+                    f"Tried: {', '.join(tried)}"
+                )
+        else:
+            return None, f"Screenshots are not supported on {sys.platform}."
+
+        if not tmp.exists() or not tmp.stat().st_size:
+            return None, "The screenshot tool ran but produced no image."
+        return tmp.read_bytes(), ""
+
+    except OSError as exc:
+        return None, f"Screenshot failed: {exc}"
+    finally:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+# --------------------------------------------------------------------------
+# System summary
+# --------------------------------------------------------------------------
+
+
+def _uptime_seconds() -> float | None:
+    if IS_LINUX:
+        try:
+            return float(Path("/proc/uptime").read_text().split()[0])
+        except (OSError, ValueError, IndexError):
+            return None
+    if IS_MAC:
+        code, out, _ = _run(["sysctl", "-n", "kern.boottime"])
+        if code == 0 and "sec =" in out:
+            try:
+                boot = int(out.split("sec =")[1].split(",")[0].strip())
+                return time.time() - boot
+            except (ValueError, IndexError):
+                return None
+    return None
+
+
+def _memory() -> tuple[int, int] | None:
+    """Returns (used_bytes, total_bytes)."""
+    if IS_LINUX:
+        try:
+            info = {}
+            for line in Path("/proc/meminfo").read_text().splitlines():
+                key, _, rest = line.partition(":")
+                info[key] = int(rest.strip().split()[0]) * 1024
+            total = info.get("MemTotal")
+            avail = info.get("MemAvailable", info.get("MemFree"))
+            if total and avail is not None:
+                return total - avail, total
+        except (OSError, ValueError, IndexError):
+            return None
+    if IS_MAC:
+        code, out, _ = _run(["sysctl", "-n", "hw.memsize"])
+        if code != 0:
+            return None
+        try:
+            total = int(out)
+        except ValueError:
+            return None
+        code, vm, _ = _run(["vm_stat"])
+        if code != 0:
+            return None
+        pages, page_size = {}, 4096
+        for line in vm.splitlines():
+            if "page size of" in line:
+                try:
+                    page_size = int(line.split("page size of")[1].split()[0])
+                except (ValueError, IndexError):
+                    pass
+                continue
+            key, _, rest = line.partition(":")
+            digits = rest.strip().rstrip(".")
+            if digits.isdigit():
+                pages[key.strip()] = int(digits)
+        free = sum(pages.get(k, 0) for k in ("Pages free", "Pages inactive", "Pages speculative"))
+        return total - free * page_size, total
+    return None
+
+
+def _cpu_percent() -> float | None:
+    """A rough busy percentage, sampled over a short interval on Linux."""
+    if IS_LINUX:
+        def sample() -> tuple[int, int] | None:
+            try:
+                fields = [int(x) for x in Path("/proc/stat").read_text().split("\n")[0].split()[1:]]
+            except (OSError, ValueError, IndexError):
+                return None
+            return sum(fields), fields[3] + (fields[4] if len(fields) > 4 else 0)
+
+        first = sample()
+        if first is None:
+            return None
+        time.sleep(0.35)
+        second = sample()
+        if second is None:
+            return None
+        total_delta = second[0] - first[0]
+        idle_delta = second[1] - first[1]
+        if total_delta <= 0:
+            return None
+        return max(0.0, min(100.0, 100.0 * (1 - idle_delta / total_delta)))
+    return None
+
+
+def _windows_facts() -> dict:
+    script = (
+        "$os=Get-CimInstance Win32_OperatingSystem;"
+        "$cpu=(Get-CimInstance Win32_Processor|Measure-Object -Property LoadPercentage"
+        " -Average).Average;"
+        "$bat=Get-CimInstance Win32_Battery|Select-Object -First 1;"
+        "[pscustomobject]@{"
+        "uptime_seconds=((Get-Date)-$os.LastBootUpTime).TotalSeconds;"
+        "mem_total_kb=$os.TotalVisibleMemorySize;"
+        "mem_free_kb=$os.FreePhysicalMemory;"
+        "cpu_percent=$cpu;"
+        "battery_percent=$bat.EstimatedChargeRemaining;"
+        "battery_charging=$(if($bat){$bat.BatteryStatus -ne 1}else{$null})"
+        "}|ConvertTo-Json -Compress"
+    )
+    code, out, _ = _powershell(script)
+    if code != 0 or not out:
+        return {}
+    try:
+        data = json.loads(out)
+        return data if isinstance(data, dict) else {}
+    except ValueError:
+        return {}
+
+
+def _battery_line() -> str | None:
+    if IS_MAC:
+        code, out, _ = _run(["pmset", "-g", "batt"])
+        if code == 0 and "%" in out:
+            for line in out.splitlines():
+                if "%" in line:
+                    pct = line.split("%")[0].split()[-1]
+                    charging = "AC Power" in out or "charging" in line
+                    return f"{pct}% ({'charging' if charging else 'on battery'})"
+    if IS_LINUX:
+        base = Path("/sys/class/power_supply")
+        if base.is_dir():
+            for entry in sorted(base.glob("BAT*")):
+                try:
+                    pct = (entry / "capacity").read_text().strip()
+                    status = (entry / "status").read_text().strip().lower()
+                    return f"{pct}% ({status})"
+                except OSError:
+                    continue
+    return None
+
+
+def system_report(work_dir: str | None = None) -> str:
+    """A short, human-readable summary of the machine's current state."""
+    lines = [f"{socket.gethostname()} - {platform.system()} {platform.release()}"]
+
+    facts = _windows_facts() if IS_WINDOWS else {}
+
+    uptime = facts.get("uptime_seconds") if IS_WINDOWS else _uptime_seconds()
+    if uptime:
+        lines.append(f"Uptime: {human_duration(float(uptime))}")
+
+    if IS_WINDOWS:
+        cpu = facts.get("cpu_percent")
+        if cpu is not None:
+            lines.append(f"CPU: {float(cpu):.0f}%")
+    else:
+        cpu = _cpu_percent()
+        parts = []
+        if cpu is not None:
+            parts.append(f"{cpu:.0f}%")
+        try:
+            load = os.getloadavg()
+            parts.append(f"load {load[0]:.2f} {load[1]:.2f} {load[2]:.2f}")
+        except (OSError, AttributeError):
+            pass
+        if parts:
+            lines.append("CPU: " + ", ".join(parts))
+
+    if IS_WINDOWS:
+        total_kb, free_kb = facts.get("mem_total_kb"), facts.get("mem_free_kb")
+        if total_kb and free_kb is not None:
+            total, used = int(total_kb) * 1024, (int(total_kb) - int(free_kb)) * 1024
+            lines.append(
+                f"Memory: {human_bytes(used)} / {human_bytes(total)} "
+                f"({100 * used / total:.0f}%)"
+            )
+    else:
+        mem = _memory()
+        if mem:
+            used, total = mem
+            lines.append(
+                f"Memory: {human_bytes(used)} / {human_bytes(total)} "
+                f"({100 * used / total:.0f}%)"
+            )
+
+    target = work_dir if work_dir and Path(work_dir).is_dir() else str(Path.home())
+    try:
+        usage = shutil.disk_usage(target)
+        lines.append(
+            f"Disk ({target}): {human_bytes(usage.free)} free of {human_bytes(usage.total)}"
+        )
+    except OSError:
+        pass
+
+    if IS_WINDOWS:
+        pct = facts.get("battery_percent")
+        if pct is not None:
+            charging = facts.get("battery_charging")
+            suffix = "" if charging is None else (" (charging)" if charging else " (on battery)")
+            lines.append(f"Battery: {pct}%{suffix}")
+    else:
+        battery = _battery_line()
+        if battery:
+            lines.append(f"Battery: {battery}")
+
+    if len(lines) == 1:
+        lines.append("(no further details available on this platform)")
+    return "\n".join(lines)
+
+
+# --------------------------------------------------------------------------
+# Processes
+# --------------------------------------------------------------------------
+
+
+def process_list(limit: int = 12) -> str:
+    """The busiest processes, as a small text table."""
+    if IS_WINDOWS:
+        script = (
+            f"Get-Process|Sort-Object CPU -Descending|Select-Object -First {limit} "
+            "Name,CPU,WorkingSet|ConvertTo-Json -Compress"
+        )
+        code, out, err = _powershell(script)
+        if code != 0 or not out:
+            return f"Could not list processes.\n{err[:300]}"
+        try:
+            rows = json.loads(out)
+        except ValueError:
+            return f"Could not parse the process list.\n{out[:300]}"
+        if isinstance(rows, dict):
+            rows = [rows]
+        lines = [f"{'CPU(s)':>8}  {'MEM':>8}  NAME"]
+        for row in rows:
+            cpu = row.get("CPU") or 0
+            mem = row.get("WorkingSet") or 0
+            lines.append(f"{float(cpu):8.1f}  {human_bytes(float(mem)):>8}  {row.get('Name', '?')}")
+        return "\n".join(lines)
+
+    cmd = (
+        ["ps", "-Aro", "pcpu,pmem,comm"]          # BSD/macOS: -r sorts by CPU
+        if IS_MAC
+        else ["ps", "-eo", "pcpu,pmem,comm", "--sort=-pcpu"]
+    )
+    code, out, err = _run(cmd)
+    if code != 0 or not out:
+        return f"Could not list processes.\n{err[:300]}"
+    rows = out.splitlines()
+    header, body = rows[0], rows[1:limit + 1]
+    return "\n".join([header] + body)
