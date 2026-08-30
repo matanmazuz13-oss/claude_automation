@@ -20,6 +20,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.parse
 from pathlib import Path
 
 IS_WINDOWS = os.name == "nt"
@@ -418,3 +419,60 @@ def process_list(limit: int = 12) -> str:
     rows = out.splitlines()
     header, body = rows[0], rows[1:limit + 1]
     return "\n".join([header] + body)
+
+
+# --------------------------------------------------------------------------
+# Opening things on the machine
+# --------------------------------------------------------------------------
+
+
+def open_target(target: str) -> tuple[bool, str]:
+    """Open a URL or a local file with whatever the OS uses by default.
+
+    Deliberately narrow: an http/https URL, a bare domain, or a path that
+    already exists. Nothing is passed through a shell, and any other scheme
+    (file:, javascript:, custom handlers) is refused - this runs unattended,
+    so the set of things it can be talked into doing stays small.
+    """
+    target = target.strip().strip('"').strip("'")
+    if not target:
+        return False, "Usage: /open <url or path>\nFor example: /open github.com"
+
+    parsed = urllib.parse.urlsplit(target)
+
+    if parsed.scheme in ("http", "https"):
+        opened = target
+    elif parsed.scheme and parsed.scheme not in ("http", "https"):
+        # A drive letter parses as a scheme on Windows (c:\...), so let a real
+        # path through and refuse everything else.
+        candidate = Path(os.path.expanduser(target))
+        if len(parsed.scheme) == 1 and candidate.exists():
+            opened = str(candidate.resolve())
+        else:
+            return False, f"Refusing to open '{parsed.scheme}:' links. Use http, https, or a file path."
+    else:
+        candidate = Path(os.path.expanduser(target))
+        if candidate.exists():
+            opened = str(candidate.resolve())
+        elif "." in target and " " not in target:
+            opened = "https://" + target   # a bare domain like github.com
+        else:
+            return False, f"Not a URL, and no such file:\n{target}"
+
+    try:
+        if IS_WINDOWS:
+            os.startfile(opened)  # type: ignore[attr-defined]  # noqa: S606
+        elif IS_MAC:
+            subprocess.Popen(["open", opened])
+        else:
+            if not shutil.which("xdg-open"):
+                return False, "xdg-open is not installed, so nothing can be opened here."
+            subprocess.Popen(["xdg-open", opened])
+    except OSError as exc:
+        return False, f"Could not open it: {exc}"
+
+    return True, (
+        f"Opened on {socket.gethostname()}:\n{opened}\n\n"
+        "It is on the screen there now. If the screen is locked it is waiting "
+        "behind the lock screen - /screenshot will show you."
+    )

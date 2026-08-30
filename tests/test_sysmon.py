@@ -108,6 +108,47 @@ else:
 leftovers = list(pathlib.Path(__import__("tempfile").gettempdir()).glob("tgclaude-shot-*"))
 check("screenshot cleans up its temp file", leftovers == [], leftovers)
 
+# --- open_target -------------------------------------------------------------
+# Nothing here may reach a shell, and only http/https or a real path may open.
+
+launched: list[str] = []
+sysmon.subprocess.Popen = lambda cmd, *a, **k: launched.append(cmd[-1])
+sysmon.shutil.which = lambda name: "/usr/bin/" + name
+
+okay, msg = sysmon.open_target("")
+check("empty target is refused", not okay and "Usage" in msg, msg)
+
+okay, msg = sysmon.open_target("https://example.com")
+check("https opens", okay and launched[-1] == "https://example.com", (okay, launched[-1:]))
+
+okay, msg = sysmon.open_target("github.com")
+check("a bare domain gets https", okay and launched[-1] == "https://github.com", launched[-1:])
+
+okay, msg = sysmon.open_target("  example.org  ")
+check("surrounding space is trimmed", okay and launched[-1] == "https://example.org", launched[-1:])
+
+okay, msg = sysmon.open_target('"https://quoted.example"')
+check("quotes are stripped", okay and launched[-1] == "https://quoted.example", launched[-1:])
+
+before = len(launched)
+for bad_target in ("javascript:alert(1)", "file:///etc/passwd", "ftp://x.example"):
+    okay, msg = sysmon.open_target(bad_target)
+    check(f"{bad_target.split(':')[0]}: is refused", not okay and "Refusing" in msg, msg)
+check("refused schemes launch nothing", len(launched) == before, launched[before:])
+
+okay, msg = sysmon.open_target("not a real thing at all")
+check("nonsense is refused", not okay and "no such file" in msg, msg)
+
+target = SCRATCH_FILE = pathlib.Path(__file__).resolve()
+okay, msg = sysmon.open_target(str(target))
+check("an existing file opens", okay and launched[-1] == str(target), launched[-1:])
+check("the reply names the machine", sysmon.socket.gethostname() in msg, msg)
+
+# A shell metacharacter must travel as literal text, never be interpreted.
+before = len(launched)
+okay, msg = sysmon.open_target("https://example.com/?x=1;whoami")
+check("no shell interpretation", okay and launched[-1].endswith(";whoami"), launched[-1:])
+
 print()
 if failures:
     print(f"{len(failures)} check(s) FAILED: {failures}")

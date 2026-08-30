@@ -153,6 +153,7 @@ BOT_COMMANDS = [
     ("screenshot", "A picture of the screen right now"),
     ("sys", "Uptime, CPU, memory, disk, battery"),
     ("ps", "The busiest processes"),
+    ("open", "Open a site or file on that screen"),
     ("status", "What is running right now"),
     ("queue", "How many tasks are waiting"),
     ("stop", "Cancel the running task"),

@@ -398,6 +398,23 @@ push(999, "/screenshot")
 snap = wait_for(lambda s: any("private" in t for t in texts(s[mark:])), timeout=15)
 check("unauthorized chat cannot screenshot", not any(m == "sendPhoto" for m, _ in snap[mark:]))
 
+# /open must reach the machine and prove it landed with a screenshot.
+opened: list[str] = []
+bot.sysmon.open_target = lambda t: (True, f"Opened on host:\n{t}") if t else (False, "Usage: /open <url or path>")
+bot.sysmon.screenshot = lambda: (PNG, "")
+mark = len(sent)
+push(555, "/open github.com")
+snap = wait_for(lambda s: any(m == "sendPhoto" for m, _ in s[mark:]), timeout=30)
+check("/open confirms what it opened", any("github.com" in t for t in texts(snap[mark:])), texts(snap[mark:]))
+check("/open follows up with a screenshot", any(m == "sendPhoto" for m, _ in snap[mark:]))
+
+mark = len(sent)
+push(555, "/open")
+snap = wait_for(lambda s: any("Usage" in t for t in texts(s[mark:])), timeout=20)
+check("/open with no argument explains itself", any("Usage" in t for t in texts(snap[mark:])))
+check("a refused /open sends no screenshot", not any(m == "sendPhoto" for m, _ in snap[mark:]))
+bot.sysmon.screenshot = real_screenshot
+
 # A 409 means a second copy is already polling. That never clears by itself,
 # so it must read as a fixable mistake and be said once, not once per retry.
 import logging as _logging

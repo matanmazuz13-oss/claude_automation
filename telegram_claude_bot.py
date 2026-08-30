@@ -592,6 +592,7 @@ Watching the machine:
 /screenshot - a picture of the screen right now
 /sys - uptime, CPU, memory, disk, battery
 /ps - the busiest processes
+/open <url or path> - open a site or file on that screen
 
 Running tasks:
 /status - show what is running right now
@@ -704,6 +705,8 @@ def handle_command(chat_id: str, text: str) -> bool:
         spawn(lambda: send_long(chat_id, sysmon.process_list(), "processes"))
     elif cmd in ("screenshot", "screen", "shot"):
         spawn(lambda: do_screenshot(chat_id))
+    elif cmd == "open":
+        spawn(lambda: do_open(chat_id, arg))
 
     else:
         return False
@@ -712,6 +715,18 @@ def handle_command(chat_id: str, text: str) -> bool:
 
 def spawn(fn) -> None:
     threading.Thread(target=fn, daemon=True).start()
+
+
+def do_open(chat_id: str, target: str) -> None:
+    okay, message = sysmon.open_target(target)
+    send_message(chat_id, message)
+    if okay:
+        # Proof it actually landed on the screen, which is the whole point of
+        # opening something on a machine nobody is sitting at.
+        time.sleep(3)
+        image, _ = sysmon.screenshot()
+        if image:
+            send_photo(chat_id, "screen.png", image, caption=time.strftime("%H:%M:%S"))
 
 
 def do_screenshot(chat_id: str) -> None:
