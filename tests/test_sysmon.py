@@ -255,6 +255,48 @@ empty = pathlib.Path(__import__("tempfile").mkdtemp())
 okay, out = sysmon.list_dir(str(empty))
 check("an empty folder says so", okay and "(empty)" in out, out)
 
+# --- staying awake on demand -------------------------------------------------
+# The machine's own power settings must never be touched: the block is held by
+# a live thread (or child process) and disappears when it does.
+
+check("nothing is held at rest", sysmon.awake_state() is False)
+
+okay, msg = sysmon.keep_awake(False)
+check("turning it off when already off is fine", okay and "already" in msg.lower(), msg)
+
+real_popen = sysmon.subprocess.Popen
+
+
+class _Held:
+    def __init__(self): self.killed = False
+    def poll(self): return None if not self.killed else 0
+    def terminate(self): self.killed = True
+
+
+held = _Held()
+sysmon.subprocess.Popen = lambda *a, **k: held
+sysmon.shutil.which = lambda name: "/usr/bin/" + name
+
+okay, msg = sysmon.keep_awake(True)
+check("it can be held awake", okay, msg)
+check("the state reports as held", sysmon.awake_state() is True)
+check("the reply says settings are untouched", "untouched" in msg, msg)
+
+okay, msg = sysmon.keep_awake(True)
+check("holding twice is harmless", okay and "Already" in msg, msg)
+
+okay, msg = sysmon.keep_awake(False)
+check("it can be released", okay and "back to normal" in msg, msg)
+check("the state reports as released", sysmon.awake_state() is False)
+check("releasing stopped the holder", held.killed)
+check("the reply warns it will go quiet", "stop answering" in msg, msg)
+
+sysmon.shutil.which = lambda name: None
+okay, msg = sysmon.keep_awake(True)
+check("a missing inhibitor is reported", not okay and "not available" in msg, msg)
+check("a failed hold leaves the state clear", sysmon.awake_state() is False)
+sysmon.subprocess.Popen = real_popen
+
 print()
 if failures:
     print(f"{len(failures)} check(s) FAILED: {failures}")

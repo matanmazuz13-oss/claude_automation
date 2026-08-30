@@ -741,6 +741,8 @@ Controlling the machine:
 /play /pause /next /prev - whatever is playing
 /vol up|down|mute - volume
 /lock - lock the screen (everything keeps running)
+/awake on|off - keep the machine awake so I stay reachable
+/sleep now - put it to sleep (I go quiet until you wake it)
 /clip - read the clipboard;  /clip <text> - set it
 
 Files:
@@ -886,6 +888,10 @@ def handle_command(chat_id: str, text: str) -> bool:
         spawn(lambda: do_volume(chat_id, arg))
     elif cmd == "lock":
         spawn(lambda: do_lock(chat_id))
+    elif cmd in ("awake", "stayawake"):
+        spawn(lambda: do_awake(chat_id, arg))
+    elif cmd == "sleep":
+        spawn(lambda: do_sleep(chat_id, arg))
     elif cmd in ("clip", "clipboard"):
         spawn(lambda: do_clipboard(chat_id, arg))
     elif cmd in ("ls", "dir", "files"):
@@ -937,6 +943,39 @@ def do_volume(chat_id: str, arg: str) -> None:
     action, times, done = actions[choice]
     okay, problem = sysmon.press_media(action, times)
     send_message(chat_id, done if okay else (problem or "Could not change the volume."))
+
+
+def do_awake(chat_id: str, arg: str) -> None:
+    choice = arg.strip().lower()
+    if choice in ("", "status"):
+        holding = sysmon.awake_state()
+        send_message(
+            chat_id,
+            "Staying awake — I will keep answering.\nSend /awake off to let it sleep."
+            if holding else
+            "Sleeping normally. Once it sleeps I stop answering until you wake it.\n"
+            "Send /awake on before you leave to keep me reachable.",
+        )
+        return
+    if choice not in ("on", "off"):
+        send_message(chat_id, "Usage: /awake on | off\nOr /awake on its own to see the state.")
+        return
+    okay, message = sysmon.keep_awake(choice == "on")
+    send_message(chat_id, message)
+
+
+def do_sleep(chat_id: str, arg: str) -> None:
+    # Sleeping ends the conversation until someone is physically there, so it
+    # takes a deliberate word rather than a bare command.
+    if arg.strip().lower() != "now":
+        send_message(
+            chat_id,
+            "This puts the machine to sleep, and then I cannot answer you at all "
+            "until you wake it yourself.\n\nSend /sleep now if that is what you want.",
+        )
+        return
+    okay, message = sysmon.sleep_now()
+    send_message(chat_id, message)
 
 
 def do_lock(chat_id: str) -> None:

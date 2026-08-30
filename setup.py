@@ -161,6 +161,8 @@ BOT_COMMANDS = [
     ("prev", "Skip back"),
     ("vol", "Volume: up, down or mute"),
     ("lock", "Lock the screen"),
+    ("awake", "Keep the machine awake, or let it sleep"),
+    ("sleep", "Put the machine to sleep now"),
     ("clip", "Read the clipboard, or set it"),
     ("ls", "What is in a folder"),
     ("get", "Send me a file from the machine"),

@@ -476,6 +476,49 @@ push(555, "/lock")
 snap = wait_for(lambda s: any("locked" in t for t in texts(s[mark:])), timeout=20)
 check("/lock locks the screen", any("Screen locked" in t for t in texts(snap[mark:])))
 
+# /awake reports and toggles; /sleep needs a deliberate word first.
+awake_calls: list[bool] = []
+bot.sysmon.awake_state = lambda: bool(awake_calls) and awake_calls[-1]
+bot.sysmon.keep_awake = lambda on: (awake_calls.append(on), (True, "on" if on else "off"))[1]
+
+mark = len(sent)
+push(555, "/awake")
+snap = wait_for(lambda s: any("Sleeping normally" in t for t in texts(s[mark:])), timeout=20)
+check("/awake reports the resting state", any("Sleeping normally" in t for t in texts(snap[mark:])))
+
+mark = len(sent)
+push(555, "/awake on")
+wait_for(lambda s: len(texts(s[mark:])) > 0, timeout=20)
+check("/awake on holds it awake", awake_calls == [True], awake_calls)
+
+mark = len(sent)
+push(555, "/awake")
+snap = wait_for(lambda s: any("Staying awake" in t for t in texts(s[mark:])), timeout=20)
+check("/awake now reports it is held", any("Staying awake" in t for t in texts(snap[mark:])))
+
+mark = len(sent)
+push(555, "/awake off")
+wait_for(lambda s: len(texts(s[mark:])) > 0, timeout=20)
+check("/awake off releases it", awake_calls == [True, False], awake_calls)
+
+mark = len(sent)
+push(555, "/awake sideways")
+snap = wait_for(lambda s: any("Usage: /awake" in t for t in texts(s[mark:])), timeout=20)
+check("a bad /awake argument explains itself", any("Usage: /awake" in t for t in texts(snap[mark:])))
+
+slept: list[int] = []
+bot.sysmon.sleep_now = lambda: (slept.append(1), (True, "Going to sleep."))[1]
+mark = len(sent)
+push(555, "/sleep")
+snap = wait_for(lambda s: any("/sleep now" in t for t in texts(s[mark:])), timeout=20)
+check("/sleep alone only warns", slept == [], slept)
+check("the warning says it will go quiet", any("cannot answer you" in t for t in texts(snap[mark:])))
+
+mark = len(sent)
+push(555, "/sleep now")
+snap = wait_for(lambda s: any("Going to sleep" in t for t in texts(s[mark:])), timeout=20)
+check("/sleep now actually sleeps", slept == [1], slept)
+
 bot.sysmon.list_windows = lambda limit=20: "chrome  |  GitHub\nspotify  |  Sicko Mode"
 mark = len(sent)
 push(555, "/apps")

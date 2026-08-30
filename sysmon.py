@@ -20,6 +20,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.parse
 from pathlib import Path
@@ -800,3 +801,112 @@ def list_dir(path: str, limit: int = 60) -> tuple[bool, str]:
     if len(entries) == 0:
         lines.append("(empty)")
     return True, "\n".join(lines)
+
+
+# --------------------------------------------------------------------------
+# Staying awake on demand
+# --------------------------------------------------------------------------
+
+# Windows releases a sleep block when the thread that asked for it ends, so
+# the request is held by a thread that stays alive until it is told to stop.
+# This leaves the machine's own power settings untouched: sleep behaves
+# normally again the moment the block is released, or if the bot stops.
+ES_CONTINUOUS = 0x80000000
+ES_SYSTEM_REQUIRED = 0x00000001
+
+_awake_lock = threading.Lock()
+_awake_release: threading.Event | None = None
+_awake_process: subprocess.Popen | None = None
+
+
+def awake_state() -> bool:
+    with _awake_lock:
+        if IS_WINDOWS:
+            return _awake_release is not None
+        return _awake_process is not None and _awake_process.poll() is None
+
+
+def _hold_awake_windows(release: threading.Event) -> None:
+    import ctypes
+
+    try:
+        ctypes.windll.kernel32.SetThreadExecutionState(  # type: ignore[attr-defined]
+            ES_CONTINUOUS | ES_SYSTEM_REQUIRED
+        )
+        release.wait()
+    finally:
+        try:
+            ctypes.windll.kernel32.SetThreadExecutionState(ES_CONTINUOUS)  # type: ignore[attr-defined]
+        except OSError:
+            pass
+
+
+def keep_awake(on: bool) -> tuple[bool, str]:
+    """Hold the machine awake, or let it sleep normally again."""
+    global _awake_release, _awake_process
+
+    with _awake_lock:
+        already = (_awake_release is not None) if IS_WINDOWS else (
+            _awake_process is not None and _awake_process.poll() is None
+        )
+
+        if on and already:
+            return True, "Already staying awake."
+        if not on and not already:
+            return True, "Sleep is already back to normal."
+
+        if on:
+            if IS_WINDOWS:
+                release = threading.Event()
+                threading.Thread(
+                    target=_hold_awake_windows, args=(release,), daemon=True
+                ).start()
+                _awake_release = release
+            else:
+                cmd = (
+                    ["caffeinate", "-i"] if IS_MAC
+                    else ["systemd-inhibit", "--what=idle:sleep", "--mode=block",
+                          "sleep", "infinity"]
+                )
+                if not shutil.which(cmd[0]):
+                    return False, f"{cmd[0]} is not available, so sleep cannot be held off here."
+                try:
+                    _awake_process = subprocess.Popen(
+                        cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                        **_no_window_kwargs(),
+                    )
+                except OSError as exc:
+                    return False, f"Could not hold off sleep: {exc}"
+            return True, (
+                "Staying awake. I will keep answering until you turn this off, "
+                "the machine restarts, or the bot stops.\n"
+                "Your power settings are untouched."
+            )
+
+        if IS_WINDOWS:
+            if _awake_release is not None:
+                _awake_release.set()
+                _awake_release = None
+        elif _awake_process is not None:
+            _awake_process.terminate()
+            _awake_process = None
+        return True, (
+            "Sleep is back to normal. Once the machine sleeps I stop answering "
+            "until you wake it yourself."
+        )
+
+
+def sleep_now() -> tuple[bool, str]:
+    """Put the machine to sleep immediately."""
+    if IS_WINDOWS:
+        # 0 = sleep rather than hibernate, and do not force apps to close.
+        code, _, err = _run(["rundll32.exe", "powrprof.dll,SetSuspendState", "0,1,0"])
+    elif IS_MAC:
+        code, _, err = _run(["pmset", "sleepnow"])
+    elif shutil.which("systemctl"):
+        code, _, err = _run(["systemctl", "suspend"])
+    else:
+        return False, "No way to sleep this machine from here."
+    if code != 0:
+        return False, f"Could not sleep: {err[:200]}"
+    return True, "Going to sleep. I cannot answer again until you wake it yourself."
