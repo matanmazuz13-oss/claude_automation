@@ -1,0 +1,10 @@
+# Secrets and local runtime state - never commit these.
+.env
+bot_state.json
+bot_state.json.tmp
+*.log
+
+__pycache__/
+*.py[cod]
+.venv/
+venv/

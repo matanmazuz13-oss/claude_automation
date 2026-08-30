@@ -1,0 +1,728 @@
+#!/usr/bin/env python3
+"""
+Telegram -> Claude Code bridge.
+
+Runs as a background service on your own computer. Every message you send to
+your private Telegram bot is executed as a Claude Code task in a working
+directory on that machine, and the result is sent back to you in the chat.
+
+Only the Python standard library is used, so there is nothing to pip install.
+
+Configuration comes from environment variables, optionally loaded from a .env
+file sitting next to this script. See .env.example.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import mimetypes
+import os
+import queue
+import re
+import signal
+import subprocess
+import sys
+import threading
+import time
+import urllib.error
+import urllib.request
+import uuid
+from pathlib import Path
+
+# --------------------------------------------------------------------------
+# Configuration
+# --------------------------------------------------------------------------
+
+SCRIPT_DIR = Path(__file__).resolve().parent
+IS_WINDOWS = os.name == "nt"
+
+TELEGRAM_MAX_CHARS = 4000        # Telegram's hard limit is 4096; leave headroom.
+MAX_CHUNKS_INLINE = 4            # Longer replies are uploaded as a .txt file.
+POLL_TIMEOUT = 30                # Long-poll seconds for getUpdates.
+PROGRESS_INTERVAL = 12           # Seconds between progress-message edits.
+
+
+def load_dotenv(path: Path) -> None:
+    """Minimal .env loader: KEY=VALUE lines, # comments, optional quotes."""
+    if not path.is_file():
+        return
+    for raw in path.read_text(encoding="utf-8").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, _, value = line.partition("=")
+        key = key.strip()
+        value = value.strip().strip('"').strip("'")
+        # Real environment variables win over the file.
+        os.environ.setdefault(key, value)
+
+
+load_dotenv(SCRIPT_DIR / ".env")
+
+
+def env(name: str, default: str = "") -> str:
+    return os.environ.get(name, default).strip()
+
+
+BOT_TOKEN = env("TELEGRAM_BOT_TOKEN")
+ALLOWED_CHAT_IDS = {
+    part.strip() for part in env("ALLOWED_CHAT_IDS").split(",") if part.strip()
+}
+DEFAULT_WORK_DIR = env("WORK_DIR") or str(Path.home())
+CLAUDE_BIN = env("CLAUDE_BIN") or "claude"
+PERMISSION_MODE = env("PERMISSION_MODE") or "acceptEdits"
+MODEL = env("MODEL")
+ALLOWED_TOOLS = env("ALLOWED_TOOLS")
+DISALLOWED_TOOLS = env("DISALLOWED_TOOLS")
+TASK_TIMEOUT = int(env("TASK_TIMEOUT_SECONDS") or "1800")
+STATE_FILE = Path(env("STATE_FILE") or (SCRIPT_DIR / "bot_state.json"))
+LOG_FILE = env("LOG_FILE")
+
+API_BASE = f"https://api.telegram.org/bot{BOT_TOKEN}"
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s %(levelname)-7s %(message)s",
+    handlers=[logging.StreamHandler(sys.stdout)]
+    + ([logging.FileHandler(LOG_FILE, encoding="utf-8")] if LOG_FILE else []),
+)
+log = logging.getLogger("tg-claude")
+
+
+# --------------------------------------------------------------------------
+# Telegram API
+# --------------------------------------------------------------------------
+
+
+def api_call(method: str, payload: dict, timeout: int = 60) -> dict | list | None:
+    """POST a JSON request to the Bot API. Returns the `result` field or None."""
+    data = json.dumps(payload).encode("utf-8")
+    req = urllib.request.Request(
+        f"{API_BASE}/{method}",
+        data=data,
+        headers={"Content-Type": "application/json"},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            body = json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        detail = exc.read().decode("utf-8", "replace")[:500]
+        log.warning("%s failed: HTTP %s %s", method, exc.code, detail)
+        return None
+    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        log.warning("%s network error: %s", method, exc)
+        return None
+    except json.JSONDecodeError as exc:
+        log.warning("%s returned non-JSON: %s", method, exc)
+        return None
+    if not body.get("ok"):
+        log.warning("%s rejected: %s", method, body.get("description"))
+        return None
+    return body.get("result")
+
+
+def send_message(chat_id: str, text: str, reply_to: int | None = None) -> dict | None:
+    payload = {"chat_id": chat_id, "text": text, "disable_web_page_preview": True}
+    if reply_to is not None:
+        payload["reply_to_message_id"] = reply_to
+        payload["allow_sending_without_reply"] = True
+    result = api_call("sendMessage", payload)
+    return result if isinstance(result, dict) else None
+
+
+def edit_message(chat_id: str, message_id: int, text: str) -> None:
+    api_call(
+        "editMessageText",
+        {"chat_id": chat_id, "message_id": message_id, "text": text},
+    )
+
+
+def send_chat_action(chat_id: str, action: str = "typing") -> None:
+    api_call("sendChatAction", {"chat_id": chat_id, "action": action}, timeout=15)
+
+
+def send_document(chat_id: str, filename: str, content: bytes, caption: str = "") -> None:
+    """Upload a file using a hand-rolled multipart/form-data body."""
+    boundary = f"----tgclaude{uuid.uuid4().hex}"
+    parts: list[bytes] = []
+
+    def add_field(name: str, value: str) -> None:
+        parts.append(
+            f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"\r\n\r\n'
+            f"{value}\r\n".encode("utf-8")
+        )
+
+    add_field("chat_id", str(chat_id))
+    if caption:
+        add_field("caption", caption[:1000])
+
+    mime = mimetypes.guess_type(filename)[0] or "application/octet-stream"
+    parts.append(
+        f'--{boundary}\r\nContent-Disposition: form-data; name="document"; '
+        f'filename="{filename}"\r\nContent-Type: {mime}\r\n\r\n'.encode("utf-8")
+    )
+    parts.append(content)
+    parts.append(f"\r\n--{boundary}--\r\n".encode("utf-8"))
+
+    body = b"".join(parts)
+    req = urllib.request.Request(
+        f"{API_BASE}/sendDocument",
+        data=body,
+        headers={"Content-Type": f"multipart/form-data; boundary={boundary}"},
+    )
+    try:
+        urllib.request.urlopen(req, timeout=120).read()
+    except (urllib.error.URLError, OSError) as exc:
+        log.warning("sendDocument failed: %s", exc)
+        send_message(chat_id, "(failed to upload the full output as a file)")
+
+
+def send_long(chat_id: str, text: str, filename_hint: str = "claude-output") -> None:
+    """Send text, chunking it, or uploading it as a file when it is very long."""
+    text = text.rstrip() or "(empty response)"
+    chunks = split_text(text, TELEGRAM_MAX_CHARS)
+    if len(chunks) <= MAX_CHUNKS_INLINE:
+        for chunk in chunks:
+            send_message(chat_id, chunk)
+        return
+    send_message(chat_id, chunks[0] + "\n\n[...truncated - full output attached]")
+    send_document(
+        chat_id,
+        f"{filename_hint}.txt",
+        text.encode("utf-8"),
+        caption="Full output",
+    )
+
+
+def split_text(text: str, limit: int) -> list[str]:
+    """Split on line boundaries where possible, hard-splitting over-long lines."""
+    chunks: list[str] = []
+    current = ""
+    for line in text.split("\n"):
+        while len(line) > limit:
+            if current:
+                chunks.append(current)
+                current = ""
+            chunks.append(line[:limit])
+            line = line[limit:]
+        candidate = f"{current}\n{line}" if current else line
+        if len(candidate) > limit:
+            if current:
+                chunks.append(current)
+            current = line
+        else:
+            current = candidate
+    if current:
+        chunks.append(current)
+    return chunks or [""]
+
+
+# --------------------------------------------------------------------------
+# Per-chat state (working directory + Claude session id), persisted to disk
+# --------------------------------------------------------------------------
+
+
+class State:
+    def __init__(self, path: Path):
+        self.path = path
+        self.lock = threading.Lock()
+        self.data: dict[str, dict] = {}
+        if path.is_file():
+            try:
+                self.data = json.loads(path.read_text(encoding="utf-8"))
+            except (json.JSONDecodeError, OSError) as exc:
+                log.warning("could not read state file: %s", exc)
+
+    def get(self, chat_id: str) -> dict:
+        with self.lock:
+            return dict(
+                self.data.get(chat_id, {"work_dir": DEFAULT_WORK_DIR, "session_id": None})
+            )
+
+    def update(self, chat_id: str, **fields) -> None:
+        with self.lock:
+            entry = self.data.setdefault(
+                chat_id, {"work_dir": DEFAULT_WORK_DIR, "session_id": None}
+            )
+            entry.update(fields)
+            try:
+                tmp = self.path.with_name(self.path.name + ".tmp")
+                tmp.write_text(json.dumps(self.data, indent=2), encoding="utf-8")
+                tmp.replace(self.path)
+            except OSError as exc:
+                log.warning("could not write state file: %s", exc)
+
+
+state = State(STATE_FILE)
+
+
+# --------------------------------------------------------------------------
+# Running Claude Code
+# --------------------------------------------------------------------------
+
+
+class Job:
+    """A single Claude Code run, cancellable via /stop."""
+
+    def __init__(self, chat_id: str, prompt: str):
+        self.chat_id = chat_id
+        self.prompt = prompt
+        self.process: subprocess.Popen | None = None
+        self.cancelled = False
+
+    def cancel(self) -> bool:
+        self.cancelled = True
+        proc = self.process
+        if proc is None or proc.poll() is not None:
+            return False
+        try:
+            if IS_WINDOWS:
+                proc.send_signal(signal.CTRL_BREAK_EVENT)
+            else:
+                os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
+        except (ProcessLookupError, PermissionError, OSError) as exc:
+            log.warning("could not signal process group: %s", exc)
+            try:
+                proc.kill()
+            except OSError:
+                return False
+        return True
+
+
+def build_command(prompt: str, session_id: str | None) -> list[str]:
+    cmd = [
+        CLAUDE_BIN,
+        "-p",
+        prompt,
+        "--output-format",
+        "stream-json",
+        "--verbose",
+        "--permission-mode",
+        PERMISSION_MODE,
+    ]
+    if session_id:
+        cmd += ["--resume", session_id]
+    if MODEL:
+        cmd += ["--model", MODEL]
+    if ALLOWED_TOOLS:
+        cmd += ["--allowed-tools", ALLOWED_TOOLS]
+    if DISALLOWED_TOOLS:
+        cmd += ["--disallowed-tools", DISALLOWED_TOOLS]
+    return cmd
+
+
+def describe_tool(name: str, tool_input: dict) -> str:
+    """One short human-readable line describing a tool call, for progress updates."""
+    if not isinstance(tool_input, dict):
+        return name
+    if name == "Bash":
+        return f"Bash: {str(tool_input.get('command', ''))[:80]}"
+    for key in ("file_path", "path", "pattern", "url", "query"):
+        if key in tool_input:
+            return f"{name}: {str(tool_input[key])[:80]}"
+    return name
+
+
+class Attempt:
+    """Outcome of one `claude -p` invocation."""
+
+    def __init__(self) -> None:
+        self.text = ""
+        self.session_id: str | None = None
+        self.steps = 0
+        self.meta: dict = {}
+        self.returncode = -1
+        self.stderr = ""
+        self.started_ok = False
+
+
+def run_once(
+    job: Job,
+    work_dir: str,
+    session_id: str | None,
+    status_id: int | None,
+    started: float,
+) -> Attempt:
+    """Run Claude once and stream its progress into the status message."""
+    chat_id = job.chat_id
+    out = Attempt()
+    out.session_id = session_id
+
+    cmd = build_command(job.prompt, session_id)
+    log.info("[%s] running in %s (resume=%s)", chat_id, work_dir, bool(session_id))
+
+    last_progress = 0.0
+    steps = 0
+    last_step = ""
+    final_text = ""
+    result_meta: dict = {}
+    stderr_tail: list[str] = []
+
+    popen_kwargs: dict = {
+        "cwd": work_dir,
+        "stdout": subprocess.PIPE,
+        "stderr": subprocess.PIPE,
+        "stdin": subprocess.DEVNULL,
+        "text": True,
+        "encoding": "utf-8",
+        "errors": "replace",
+        "bufsize": 1,
+    }
+    if IS_WINDOWS:
+        popen_kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
+    else:
+        popen_kwargs["start_new_session"] = True
+
+    try:
+        job.process = subprocess.Popen(cmd, **popen_kwargs)
+    except FileNotFoundError:
+        out.stderr = (
+            f"Could not run '{CLAUDE_BIN}'. Set CLAUDE_BIN in .env to the full path "
+            "of the claude executable."
+        )
+        return out
+    except OSError as exc:
+        out.stderr = f"Failed to start Claude: {exc}"
+        return out
+
+    out.started_ok = True
+    proc = job.process
+
+    def drain_stderr() -> None:
+        if proc.stderr is None:
+            return
+        for line in proc.stderr:
+            stderr_tail.append(line.rstrip())
+            del stderr_tail[:-40]
+
+    err_thread = threading.Thread(target=drain_stderr, daemon=True)
+    err_thread.start()
+
+    def watchdog() -> None:
+        deadline = started + TASK_TIMEOUT
+        while proc.poll() is None:
+            if time.time() > deadline:
+                log.warning("[%s] timeout after %ss, terminating", chat_id, TASK_TIMEOUT)
+                job.cancel()
+                return
+            time.sleep(2)
+
+    threading.Thread(target=watchdog, daemon=True).start()
+
+    if proc.stdout is not None:
+        for line in proc.stdout:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                event = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            etype = event.get("type")
+
+            if etype == "system" and event.get("session_id"):
+                session_id = event["session_id"]
+
+            elif etype == "assistant":
+                for block in event.get("message", {}).get("content", []) or []:
+                    if block.get("type") == "tool_use":
+                        steps += 1
+                        last_step = describe_tool(
+                            block.get("name", "tool"), block.get("input", {})
+                        )
+
+            elif etype == "result":
+                result_meta = event
+                if event.get("session_id"):
+                    session_id = event["session_id"]
+                raw = event.get("result")
+                if isinstance(raw, str):
+                    final_text = raw
+                elif raw is not None:
+                    final_text = json.dumps(raw, ensure_ascii=False, indent=2)
+
+            now = time.time()
+            if status_id and now - last_progress >= PROGRESS_INTERVAL:
+                last_progress = now
+                elapsed = int(now - started)
+                detail = f"\n{last_step}" if last_step else ""
+                edit_message(
+                    chat_id,
+                    status_id,
+                    f"Working... {elapsed}s / {steps} step(s){detail}",
+                )
+                send_chat_action(chat_id)
+
+    out.returncode = proc.wait()
+    err_thread.join(timeout=2)
+
+    out.text = final_text
+    out.session_id = session_id
+    out.steps = steps
+    out.meta = result_meta
+    out.stderr = "\n".join(stderr_tail).strip()
+    return out
+
+
+def run_claude(job: Job) -> None:
+    chat_id = job.chat_id
+    entry = state.get(chat_id)
+    work_dir = entry.get("work_dir") or DEFAULT_WORK_DIR
+    session_id = entry.get("session_id")
+
+    if not Path(work_dir).is_dir():
+        send_message(chat_id, f"Working directory does not exist: {work_dir}\nUse /cd <path>.")
+        return
+
+    status = send_message(chat_id, "Working...")
+    status_id = status.get("message_id") if status else None
+    started = time.time()
+
+    result = run_once(job, work_dir, session_id, status_id, started)
+
+    # A stored session id can go stale (pruned history, a directory that moved),
+    # and that would otherwise break every future message in this chat. Drop it
+    # and retry once from scratch before reporting a failure.
+    if not result.text and not job.cancelled and session_id and result.started_ok:
+        log.info("[%s] retrying without --resume (stale session %s)", chat_id, session_id)
+        state.update(chat_id, session_id=None)
+        result = run_once(job, work_dir, None, status_id, started)
+
+    if result.session_id:
+        state.update(chat_id, session_id=result.session_id)
+
+    if status_id:
+        api_call("deleteMessage", {"chat_id": chat_id, "message_id": status_id})
+
+    elapsed = int(time.time() - started)
+
+    if job.cancelled:
+        send_message(chat_id, f"Stopped after {elapsed}s.")
+        return
+
+    if not result.text:
+        detail = f"\n\n{result.stderr[-1500:]}" if result.stderr else ""
+        if not result.started_ok:
+            send_message(chat_id, result.stderr)
+            return
+        send_message(
+            chat_id,
+            f"Claude exited with code {result.returncode} and produced no result.{detail}",
+        )
+        return
+
+    footer_bits = [f"{elapsed}s", f"{result.steps} step(s)"]
+    cost = result.meta.get("total_cost_usd")
+    if isinstance(cost, (int, float)):
+        footer_bits.append(f"${cost:.3f}")
+    if result.meta.get("is_error"):
+        footer_bits.append("ended with an error")
+    footer = "\n\n-- " + " / ".join(footer_bits)
+
+    send_long(chat_id, result.text + footer)
+
+
+# --------------------------------------------------------------------------
+# Command handling
+# --------------------------------------------------------------------------
+
+HELP = """Send me any instruction and I will run it as a Claude Code task on this computer.
+
+Commands:
+/help - this message
+/id - show this chat's id (needed for ALLOWED_CHAT_IDS)
+/pwd - show the current working directory
+/cd <path> - change the working directory
+/new - start a fresh conversation (forget context)
+/status - show what is running right now
+/stop - cancel the running task
+/queue - how many tasks are waiting
+
+Anything that is not a command is sent straight to Claude Code."""
+
+
+class ChatWorker(threading.Thread):
+    """One worker thread per chat, so tasks run in order and never overlap."""
+
+    def __init__(self, chat_id: str):
+        super().__init__(daemon=True)
+        self.chat_id = chat_id
+        self.queue: queue.Queue[Job] = queue.Queue()
+        self.current: Job | None = None
+
+    def run(self) -> None:
+        while True:
+            job = self.queue.get()
+            self.current = job
+            try:
+                run_claude(job)
+            except Exception:  # keep the worker alive whatever happens
+                log.exception("[%s] job crashed", self.chat_id)
+                send_message(
+                    self.chat_id,
+                    "Internal error while running the task; see the bot log.",
+                )
+            finally:
+                self.current = None
+                self.queue.task_done()
+
+
+workers: dict[str, ChatWorker] = {}
+workers_lock = threading.Lock()
+
+
+def worker_for(chat_id: str) -> ChatWorker:
+    with workers_lock:
+        worker = workers.get(chat_id)
+        if worker is None:
+            worker = ChatWorker(chat_id)
+            worker.start()
+            workers[chat_id] = worker
+        return worker
+
+
+def handle_command(chat_id: str, text: str) -> bool:
+    """Returns True if the text was a bot command and has been handled."""
+    match = re.match(r"^/([a-zA-Z_]+)(?:@\w+)?(?:\s+(.*))?$", text, re.DOTALL)
+    if not match:
+        return False
+    cmd = match.group(1).lower()
+    arg = (match.group(2) or "").strip()
+    entry = state.get(chat_id)
+
+    if cmd in ("start", "help"):
+        send_message(chat_id, HELP)
+    elif cmd == "id":
+        send_message(chat_id, f"Chat id: {chat_id}")
+    elif cmd == "pwd":
+        send_message(chat_id, entry.get("work_dir") or DEFAULT_WORK_DIR)
+    elif cmd == "cd":
+        if not arg:
+            send_message(chat_id, "Usage: /cd <path>")
+        else:
+            target = Path(os.path.expanduser(arg))
+            if not target.is_absolute():
+                target = Path(entry.get("work_dir") or DEFAULT_WORK_DIR) / target
+            target = target.resolve()
+            if target.is_dir():
+                state.update(chat_id, work_dir=str(target), session_id=None)
+                send_message(chat_id, f"Working directory: {target}\n(context reset)")
+            else:
+                send_message(chat_id, f"Not a directory: {target}")
+    elif cmd == "new":
+        state.update(chat_id, session_id=None)
+        send_message(chat_id, "Context cleared. The next message starts a fresh conversation.")
+    elif cmd == "status":
+        worker = workers.get(chat_id)
+        job = worker.current if worker else None
+        send_message(chat_id, f"Running: {job.prompt[:300]}" if job else "Idle.")
+    elif cmd == "queue":
+        worker = workers.get(chat_id)
+        waiting = worker.queue.qsize() if worker else 0
+        running = 1 if worker and worker.current else 0
+        send_message(chat_id, f"{running} running, {waiting} waiting.")
+    elif cmd == "stop":
+        worker = workers.get(chat_id)
+        job = worker.current if worker else None
+        if job and job.cancel():
+            send_message(chat_id, "Stopping...")
+        else:
+            send_message(chat_id, "Nothing is running.")
+    else:
+        return False
+    return True
+
+
+def handle_message(message: dict) -> None:
+    chat = message.get("chat") or {}
+    chat_id = str(chat.get("id", ""))
+    if not chat_id:
+        return
+
+    if chat_id not in ALLOWED_CHAT_IDS:
+        log.warning("rejected message from unauthorized chat %s", chat_id)
+        send_message(
+            chat_id,
+            "This bot is private.\n"
+            "If it is yours, add this chat id to ALLOWED_CHAT_IDS and restart it:\n"
+            f"{chat_id}",
+        )
+        return
+
+    text = (message.get("text") or message.get("caption") or "").strip()
+    if not text:
+        send_message(chat_id, "Send me text - I can only act on text instructions.")
+        return
+
+    if handle_command(chat_id, text):
+        return
+
+    worker = worker_for(chat_id)
+    worker.queue.put(Job(chat_id, text))
+    if worker.current is not None or worker.queue.qsize() > 1:
+        send_message(chat_id, f"Queued (position {worker.queue.qsize()}).")
+
+
+# --------------------------------------------------------------------------
+# Main loop
+# --------------------------------------------------------------------------
+
+
+def preflight() -> None:
+    problems = []
+    if not BOT_TOKEN:
+        problems.append("TELEGRAM_BOT_TOKEN is not set.")
+    if not ALLOWED_CHAT_IDS:
+        problems.append(
+            "ALLOWED_CHAT_IDS is empty - refusing to start, since that would let "
+            "anyone who finds the bot run commands on this machine. Put a placeholder "
+            "id in .env, send the bot /id from your own Telegram account, then put "
+            "the id it reports into .env and restart."
+        )
+    if not Path(DEFAULT_WORK_DIR).is_dir():
+        problems.append(f"WORK_DIR does not exist: {DEFAULT_WORK_DIR}")
+    if problems:
+        for problem in problems:
+            log.error("%s", problem)
+        sys.exit(1)
+
+
+def main() -> None:
+    preflight()
+
+    me = api_call("getMe", {})
+    if not isinstance(me, dict):
+        log.error("Could not reach Telegram. Check TELEGRAM_BOT_TOKEN and connectivity.")
+        sys.exit(1)
+    log.info("Connected as @%s", me.get("username"))
+    log.info("Authorized chats: %s", ", ".join(sorted(ALLOWED_CHAT_IDS)))
+    log.info("Work dir: %s | permission mode: %s", DEFAULT_WORK_DIR, PERMISSION_MODE)
+
+    offset = None
+    backoff = 1
+    while True:
+        params: dict = {"timeout": POLL_TIMEOUT, "allowed_updates": ["message"]}
+        if offset is not None:
+            params["offset"] = offset
+        updates = api_call("getUpdates", params, timeout=POLL_TIMEOUT + 15)
+        if not isinstance(updates, list):
+            time.sleep(backoff)
+            backoff = min(backoff * 2, 60)
+            continue
+        backoff = 1
+        for update in updates:
+            offset = update["update_id"] + 1
+            message = update.get("message")
+            if message:
+                try:
+                    handle_message(message)
+                except Exception:
+                    log.exception("failed to handle message")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except KeyboardInterrupt:
+        log.info("Shutting down.")

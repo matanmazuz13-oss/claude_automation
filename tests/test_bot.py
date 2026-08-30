@@ -1,0 +1,329 @@
+#!/usr/bin/env python3
+"""
+Offline end-to-end test for telegram_claude_bot.py.
+
+Runs the real bot against a fake Telegram API on localhost and a fake `claude`
+executable, so it needs no bot token, no network and no Claude login.
+
+    python3 tests/test_bot.py
+
+Use it to confirm the bot logic works before you start debugging tokens,
+PATHs and permissions on a new machine.
+"""
+
+from __future__ import annotations
+
+import http.server
+import importlib
+import json
+import os
+import pathlib
+import socketserver
+import stat
+import sys
+import tempfile
+import threading
+import time
+
+REPO = pathlib.Path(__file__).resolve().parent.parent
+TMP = pathlib.Path(tempfile.mkdtemp(prefix="tgclaude-test-"))
+WORK = TMP / "work"
+WORK.mkdir()
+ARGV_LOG = TMP / "argv.log"
+
+
+def write_fake_claude(name: str, body: str) -> str:
+    """Create an executable stub standing in for the claude CLI."""
+    path = TMP / name
+    path.write_text(
+        "#!/usr/bin/env python3\n"
+        "import json,sys\n"
+        "args=sys.argv[1:]\n"
+        f"open({str(ARGV_LOG)!r},'a').write(json.dumps(args)+'\\n')\n"
+        + body
+    )
+    path.chmod(path.stat().st_mode | stat.S_IEXEC | stat.S_IXGRP | stat.S_IXOTH)
+    return str(path)
+
+
+NORMAL = write_fake_claude(
+    "claude_ok",
+    "p=lambda o:(print(json.dumps(o)),sys.stdout.flush())\n"
+    "p({'type':'system','subtype':'init','session_id':'sess-abc'})\n"
+    "p({'type':'assistant','message':{'content':[{'type':'tool_use','name':'Bash',"
+    "'input':{'command':'ls -la'}}]}})\n"
+    "p({'type':'assistant','message':{'content':[{'type':'tool_use','name':'Read',"
+    "'input':{'file_path':'/x/y.py'}}]}})\n"
+    "p({'type':'result','subtype':'success','session_id':'sess-abc','is_error':False,"
+    "'total_cost_usd':0.0123,'result':'Done. Prompt was: '+args[args.index('-p')+1]})\n",
+)
+HUGE = write_fake_claude(
+    "claude_huge",
+    "print(json.dumps({'type':'result','subtype':'success','session_id':'s2',"
+    "'result':'\\n'.join('line %d %s'%(i,'z'*100) for i in range(400))}))\n",
+)
+CRASH = write_fake_claude(
+    "claude_crash",
+    "print('Invalid API key', file=sys.stderr)\nsys.exit(1)\n",
+)
+SLOW = write_fake_claude("claude_slow", "import time\ntime.sleep(300)\n")
+STALE = write_fake_claude(
+    "claude_stale",
+    "if '--resume' in args:\n"
+    "    print('No conversation found with session ID', file=sys.stderr)\n"
+    "    sys.exit(1)\n"
+    "print(json.dumps({'type':'result','subtype':'success','session_id':'s-new',"
+    "'result':'recovered fine'}))\n",
+)
+
+
+# --------------------------------------------------------------------------
+# Fake Telegram Bot API
+# --------------------------------------------------------------------------
+
+sent: list[tuple[str, dict]] = []
+pending: list[dict] = []
+lock = threading.Lock()
+msg_seq = [1000]
+
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *args):  # silence the default access log
+        pass
+
+    def do_POST(self):
+        method = self.path.rsplit("/", 1)[-1]
+        raw = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        try:
+            payload = json.loads(raw)
+        except ValueError:
+            payload = {"_multipart_bytes": len(raw)}
+        with lock:
+            sent.append((method, payload))
+
+        if method == "getMe":
+            result: object = {"username": "test_bot", "id": 1}
+        elif method == "getUpdates":
+            with lock:
+                result = pending[:]
+                pending.clear()
+            if not result:
+                time.sleep(0.2)
+        elif method in ("sendMessage", "editMessageText"):
+            msg_seq[0] += 1
+            result = {"message_id": msg_seq[0]}
+        else:
+            result = True
+
+        body = json.dumps({"ok": True, "result": result}).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+
+class Server(socketserver.ThreadingTCPServer):
+    allow_reuse_address = True
+    daemon_threads = True
+
+
+srv = Server(("127.0.0.1", 0), Handler)
+threading.Thread(target=srv.serve_forever, daemon=True).start()
+
+# --------------------------------------------------------------------------
+# Load the bot, pointed at the fakes
+# --------------------------------------------------------------------------
+
+os.environ.update(
+    TELEGRAM_BOT_TOKEN="test-token",
+    ALLOWED_CHAT_IDS="555",
+    WORK_DIR=str(WORK),
+    CLAUDE_BIN=NORMAL,
+    STATE_FILE=str(TMP / "state.json"),
+    PERMISSION_MODE="acceptEdits",
+    MODEL="opus",
+    TASK_TIMEOUT_SECONDS="60",
+)
+sys.path.insert(0, str(REPO))
+bot = importlib.import_module("telegram_claude_bot")
+bot.API_BASE = f"http://127.0.0.1:{srv.server_address[1]}/bottest-token"
+bot.PROGRESS_INTERVAL = 0.05  # force progress edits to fire during the test
+
+failures: list[str] = []
+
+
+def check(name: str, cond: bool, extra: object = "") -> None:
+    print(("PASS  " if cond else "FAIL  ") + name + ("" if cond else f"  -> {extra}"))
+    if not cond:
+        failures.append(name)
+
+
+uid = [1]
+
+
+def push(chat_id: int, text: str) -> None:
+    uid[0] += 1
+    with lock:
+        pending.append(
+            {
+                "update_id": uid[0],
+                "message": {"message_id": uid[0], "chat": {"id": chat_id}, "text": text},
+            }
+        )
+
+
+def wait_for(pred, timeout: float = 25) -> list[tuple[str, dict]]:
+    end = time.time() + timeout
+    while time.time() < end:
+        with lock:
+            snap = list(sent)
+        if pred(snap):
+            return snap
+        time.sleep(0.1)
+    with lock:
+        return list(sent)
+
+
+def texts(snap, method: str = "sendMessage") -> list[str]:
+    return [p.get("text", "") for m, p in snap if m == method]
+
+
+def argv_lines() -> list[list[str]]:
+    if not ARGV_LOG.exists():
+        return []
+    return [json.loads(line) for line in ARGV_LOG.read_text().splitlines()]
+
+
+def last_argv() -> list[str]:
+    return argv_lines()[-1]
+
+
+def read_state() -> dict:
+    return json.loads((TMP / "state.json").read_text())
+
+
+# --------------------------------------------------------------------------
+# Pure-function checks
+# --------------------------------------------------------------------------
+
+long_line = "x" * 9500
+parts = bot.split_text(long_line, 4000)
+check("split_text hard-splits long lines", len(parts) == 3 and "".join(parts) == long_line)
+check("split_text keeps short text whole", bot.split_text("a\nb\nc", 4000) == ["a\nb\nc"])
+parts = bot.split_text("\n".join(["y" * 3000] * 3), 4000)
+check("split_text splits on line boundaries", len(parts) == 3 and all(len(p) <= 4000 for p in parts))
+check("describe_tool Bash", bot.describe_tool("Bash", {"command": "git status"}) == "Bash: git status")
+check("describe_tool path", bot.describe_tool("Read", {"file_path": "/a/b"}) == "Read: /a/b")
+check("describe_tool bare", bot.describe_tool("Glob", {}) == "Glob")
+
+# --------------------------------------------------------------------------
+# Live checks against the running poll loop
+# --------------------------------------------------------------------------
+
+threading.Thread(target=bot.main, daemon=True).start()
+time.sleep(0.6)
+check("getMe called at startup", any(m == "getMe" for m, _ in sent))
+
+push(999, "rm -rf /")
+snap = wait_for(lambda s: any("private" in t for t in texts(s)))
+check("unauthorized chat rejected", any("This bot is private" in t for t in texts(snap)))
+check("unauthorized chat id echoed", any("999" in t for t in texts(snap)))
+check("unauthorized chat ran nothing", argv_lines() == [], argv_lines())
+
+push(555, "/id")
+snap = wait_for(lambda s: any("Chat id: 555" in t for t in texts(s)))
+check("/id replies with chat id", any("Chat id: 555" in t for t in texts(snap)))
+
+push(555, "/pwd")
+snap = wait_for(lambda s: any(t == str(WORK) for t in texts(s)))
+check("/pwd shows work dir", any(t == str(WORK) for t in texts(snap)))
+
+mark = len(sent)
+push(555, "summarize this project")
+snap = wait_for(lambda s: any("Done. Prompt was:" in t for t in texts(s[mark:])))
+tail = texts(snap[mark:])
+check("task returns Claude's result", any("Done. Prompt was: summarize this project" in t for t in tail), tail)
+check("footer shows cost", any("$0.012" in t for t in tail), tail)
+check("footer shows step count", any("2 step(s)" in t for t in tail), tail)
+check("progress message sent", any(t.startswith("Working...") for t in tail), tail)
+check("progress message edited", any(m == "editMessageText" for m, _ in snap))
+check("progress message deleted", any(m == "deleteMessage" for m, _ in snap))
+check("typing action sent", any(m == "sendChatAction" for m, _ in snap))
+
+argv = last_argv()
+check("passes -p prompt", argv[argv.index("-p") + 1] == "summarize this project", argv)
+check("passes stream-json", "stream-json" in argv, argv)
+check("passes permission mode", argv[argv.index("--permission-mode") + 1] == "acceptEdits", argv)
+check("passes model", argv[argv.index("--model") + 1] == "opus", argv)
+check("first run has no --resume", "--resume" not in argv, argv)
+check("session id persisted", read_state()["555"]["session_id"] == "sess-abc", read_state())
+
+push(555, "now add tests")
+wait_for(lambda s: any("now add tests" in t for t in texts(s)))
+time.sleep(0.4)
+argv = last_argv()
+check("second run resumes session", argv[argv.index("--resume") + 1] == "sess-abc", argv)
+
+push(555, "/new")
+wait_for(lambda s: any("Context cleared" in t for t in texts(s)))
+push(555, "fresh start")
+wait_for(lambda s: any("fresh start" in t for t in texts(s)))
+time.sleep(0.4)
+check("/new drops --resume", "--resume" not in last_argv(), last_argv())
+
+sub = WORK / "sub"
+sub.mkdir(exist_ok=True)
+push(555, f"/cd {sub}")
+snap = wait_for(lambda s: any("Working directory" in t and str(sub) in t for t in texts(s)))
+check("/cd accepts a real dir", any("Working directory" in t and str(sub) in t for t in texts(snap)))
+push(555, "/cd /no/such/place")
+snap = wait_for(lambda s: any("Not a directory" in t for t in texts(s)))
+check("/cd rejects a missing dir", any("Not a directory" in t for t in texts(snap)))
+
+push(555, "/stop")
+snap = wait_for(lambda s: any("Nothing is running" in t for t in texts(s)))
+check("/stop when idle", any("Nothing is running" in t for t in texts(snap)))
+
+bot.CLAUDE_BIN = HUGE
+push(555, "make something huge")
+snap = wait_for(lambda s: any(m == "sendDocument" for m, _ in s))
+check("huge output uploaded as a document", any(m == "sendDocument" for m, _ in snap))
+check("truncation notice sent", any("truncated" in t for t in texts(snap)))
+
+bot.CLAUDE_BIN = CRASH
+push(555, "this will fail")
+snap = wait_for(lambda s: any("exited with code" in t for t in texts(s)))
+check("crash reported with exit code", any("exited with code 1" in t for t in texts(snap)))
+check("stderr surfaced to the user", any("Invalid API key" in t for t in texts(snap)))
+
+bot.CLAUDE_BIN = "/definitely/not/here/claude"
+push(555, "missing binary")
+snap = wait_for(lambda s: any("Could not run" in t for t in texts(s)))
+check("missing binary names CLAUDE_BIN", any("CLAUDE_BIN" in t for t in texts(snap)))
+
+bot.CLAUDE_BIN = SLOW
+push(555, "take forever")
+time.sleep(1.5)
+push(555, "/stop")
+snap = wait_for(lambda s: any(t.startswith("Stopped after") for t in texts(s)), timeout=20)
+check("/stop cancels a running task", any(t.startswith("Stopped after") for t in texts(snap)), texts(snap)[-3:])
+
+ARGV_LOG.write_text("")
+bot.CLAUDE_BIN = STALE
+bot.state.update("555", session_id="dead-session")
+push(555, "recover please")
+snap = wait_for(lambda s: any("recovered fine" in t for t in texts(s)), timeout=20)
+check("stale session recovered", any("recovered fine" in t for t in texts(snap)), texts(snap)[-3:])
+attempts = argv_lines()
+check("retried exactly twice", len(attempts) == 2, attempts)
+check("first attempt used --resume", bool(attempts) and "--resume" in attempts[0])
+check("retry dropped --resume", len(attempts) > 1 and "--resume" not in attempts[1])
+check("new session id stored after recovery", read_state()["555"]["session_id"] == "s-new", read_state())
+
+srv.shutdown()
+print()
+if failures:
+    print(f"{len(failures)} check(s) FAILED: {failures}")
+    sys.exit(1)
+print("all checks passed")

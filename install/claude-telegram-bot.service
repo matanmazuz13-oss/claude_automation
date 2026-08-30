@@ -1,0 +1,29 @@
+# Linux autostart (systemd user service).
+#
+#   mkdir -p ~/.config/systemd/user
+#   cp install/claude-telegram-bot.service ~/.config/systemd/user/
+#   # edit the two paths below to match where you cloned this repo
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now claude-telegram-bot
+#   systemctl --user status claude-telegram-bot
+#   journalctl --user -u claude-telegram-bot -f      # live log
+#
+# So it keeps running when you are not logged in:
+#   sudo loginctl enable-linger $USER
+
+[Unit]
+Description=Telegram to Claude Code bridge
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/claude_automation
+ExecStart=/usr/bin/python3 %h/claude_automation/telegram_claude_bot.py
+Restart=always
+RestartSec=10
+# systemd services get a minimal PATH; make sure node/claude are reachable.
+Environment=PATH=%h/.local/bin:%h/.nvm/versions/node/current/bin:/usr/local/bin:/usr/bin:/bin
+
+[Install]
+WantedBy=default.target

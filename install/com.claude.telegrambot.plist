@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+macOS autostart (launchd).
+
+  cp install/com.claude.telegrambot.plist ~/Library/LaunchAgents/
+  # edit YOURNAME and the paths below
+  launchctl load  ~/Library/LaunchAgents/com.claude.telegrambot.plist
+  launchctl list | grep telegrambot
+  tail -f /tmp/claude-telegram-bot.log
+
+  # to stop:
+  launchctl unload ~/Library/LaunchAgents/com.claude.telegrambot.plist
+
+The Mac must be awake for tasks to run. System Settings -> Lock Screen ->
+"Prevent automatic sleeping on power adapter", or run `caffeinate -s`.
+-->
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.claude.telegrambot</string>
+
+    <key>ProgramArguments</key>
+    <array>
+        <string>/usr/bin/python3</string>
+        <string>/Users/YOURNAME/claude_automation/telegram_claude_bot.py</string>
+    </array>
+
+    <key>WorkingDirectory</key>
+    <string>/Users/YOURNAME/claude_automation</string>
+
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>PATH</key>
+        <string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+    </dict>
+
+    <key>RunAtLoad</key>
+    <true/>
+    <key>KeepAlive</key>
+    <true/>
+
+    <key>StandardOutPath</key>
+    <string>/tmp/claude-telegram-bot.log</string>
+    <key>StandardErrorPath</key>
+    <string>/tmp/claude-telegram-bot.log</string>
+</dict>
+</plist>
