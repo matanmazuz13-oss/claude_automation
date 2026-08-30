@@ -19,6 +19,7 @@ English on purpose: Hebrew renders right-to-left badly in most terminals.
 from __future__ import annotations
 
 import argparse
+import getpass
 import json
 import os
 import platform
@@ -80,6 +81,23 @@ def ask(prompt: str, default: str = "") -> str:
         print()
         sys.exit("Cancelled.")
     return answer or default
+
+
+def ask_secret(prompt: str) -> str:
+    """Prompt for a secret without echoing it to the screen.
+
+    The token is a password to this machine, and a terminal transcript is easy
+    to screenshot or share while asking for help - so it must never appear.
+    """
+    try:
+        return getpass.getpass(f"  {prompt}: ").strip()
+    except (EOFError, KeyboardInterrupt):
+        print()
+        sys.exit("Cancelled.")
+    except Exception:  # no terminal capable of masking (rare, e.g. some IDEs)
+        warn("This terminal cannot hide typing - the token will be visible on screen.")
+        warn("Clear it afterwards with Clear-Host, and avoid screenshotting this window.")
+        return ask(prompt)
 
 
 def ask_yes(prompt: str, default: bool = True) -> bool:
@@ -396,7 +414,7 @@ def prompt_token(existing: str) -> str:
     info("In Telegram, open @BotFather, send /newbot, and copy the token it gives you.")
     info("It looks like  7123456789:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw")
     while True:
-        token = ask("Paste the token")
+        token = ask_secret("Paste the token (it will not be shown)")
         if not token:
             continue
         if ":" not in token:

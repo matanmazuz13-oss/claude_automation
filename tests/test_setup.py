@@ -212,6 +212,7 @@ answers = iter([
     "n",                                   # skip autostart
 ])
 wiz.ask = lambda prompt, default="": next(answers, default)
+wiz.ask_secret = lambda prompt: next(answers, "")
 wiz.ask_yes = lambda prompt, default=True: next(answers, "y" if default else "n") in ("y", "yes")
 
 captured = io.StringIO()
