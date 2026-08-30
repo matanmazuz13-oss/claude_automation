@@ -398,6 +398,49 @@ push(999, "/screenshot")
 snap = wait_for(lambda s: any("private" in t for t in texts(s[mark:])), timeout=15)
 check("unauthorized chat cannot screenshot", not any(m == "sendPhoto" for m, _ in snap[mark:]))
 
+# Asking for a screenshot in words must return an image, not a Claude task.
+cases_shot_only = [
+    "screenshot", "take a screenshot", "send me a screenshot", "show me the screen",
+    "what's on the screen", "צילום מסך", "תצלם לי את המסך", "תשלח לי צילום מסך",
+    "תראה לי את המסך", "סקרין שוט", "צלם את המסך",
+]
+for phrase in cases_shot_only:
+    matched, leftover = bot.screenshot_request(phrase)
+    check(f"matches {phrase!r}", matched, (matched, leftover))
+    check(f"{phrase!r} leaves no task", len(bot.meaningful_words(leftover)) < 3, leftover)
+
+cases_plain = ["run the tests", "מה יש בתיקייה", "git status", "תסכם לי את הקוד"]
+for phrase in cases_plain:
+    matched, _ = bot.screenshot_request(phrase)
+    check(f"does not match {phrase!r}", not matched)
+
+matched, leftover = bot.screenshot_request("take a screenshot and tell me which apps are open")
+check("a compound request still matches", matched)
+check("a compound request keeps its instruction", "which apps are open" in leftover, leftover)
+check("a compound request survives the filler filter", len(bot.meaningful_words(leftover)) >= 3, leftover)
+check("filler words are ignored", bot.meaningful_words("send me a") == [], bot.meaningful_words("send me a"))
+check("real words are kept", bot.meaningful_words("run the tests now") == ["run", "tests"], bot.meaningful_words("run the tests now"))
+
+# The screenshot goes out, and the leftover still runs as a task.
+bot.sysmon.screenshot = lambda: (PNG, "")
+ARGV_LOG.write_text("")
+mark = len(sent)
+push(555, "תצלם לי את המסך")
+snap = wait_for(lambda s: any(m == "sendPhoto" for m, _ in s[mark:]), timeout=30)
+check("a plain-language request sends a photo", any(m == "sendPhoto" for m, _ in snap[mark:]))
+time.sleep(1)
+check("a bare request costs no Claude call", argv_lines() == [], argv_lines())
+
+mark = len(sent)
+push(555, "screenshot and then tell me which apps are open")
+snap = wait_for(lambda s: any(m == "sendPhoto" for m, _ in s[mark:]), timeout=30)
+check("a compound request sends a photo", any(m == "sendPhoto" for m, _ in snap[mark:]))
+wait_for(lambda s: argv_lines() != [], timeout=25)
+check("a compound request also runs the task", argv_lines() != [], argv_lines())
+prompt = argv_lines()[-1][argv_lines()[-1].index("-p") + 1]
+check("the task drops the screenshot phrase", "which apps are open" in prompt and "screenshot" not in prompt.lower(), prompt)
+bot.sysmon.screenshot = real_screenshot
+
 # /open must reach the machine and prove it landed with a screenshot.
 opened: list[str] = []
 bot.sysmon.open_target = lambda t: (True, f"Opened on host:\n{t}") if t else (False, "Usage: /open <url or path>")

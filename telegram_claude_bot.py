@@ -586,10 +586,59 @@ def run_claude(job: Job) -> None:
 # Command handling
 # --------------------------------------------------------------------------
 
+# Asking for a picture of the screen in plain language should get a picture,
+# not a Claude task that has no way to send one back. Matched in Hebrew and
+# English; anything left over after the phrase still runs as a task, so
+# "take a screenshot and tell me what is open" does both.
+SCREENSHOT_PATTERNS = [
+    r"screen ?shots?",
+    r"take (a |another )?(picture|photo|shot) of (the |my )?screen",
+    r"show me (the |my |your )?screen",
+    r"what(\'s| is)? on (the |my |your )?screen",
+    r"צילום מסך",
+    r"צילומי מסך",
+    r"תצלם(\s+לי)?(\s+את)?(\s+ה?מסך)?",
+    r"צלם(\s+לי)?(\s+את)?(\s+ה?מסך)?",
+    r"תראה לי את ה?מסך",
+    r"מה (יש )?על ה?מסך",
+    r"סקרין ?שוט",
+]
+SCREENSHOT_RE = re.compile("|".join(f"(?:{p})" for p in SCREENSHOT_PATTERNS), re.IGNORECASE)
+
+
+# Words that carry no instruction on their own. Without this, "send me a
+# screenshot" leaves three words behind and buys a pointless Claude call.
+FILLER_WORDS = {
+    "send", "me", "a", "an", "the", "please", "to", "give", "take", "get", "my",
+    "and", "then", "also", "of", "for", "now", "can", "you", "just", "it",
+    "תשלח", "שלח", "לי", "את", "ה", "בבקשה", "תן", "תוכל", "עכשיו", "וגם",
+    "ואז", "גם", "אפשר", "רגע", "בוא",
+}
+
+
+def meaningful_words(text: str) -> list[str]:
+    return [w for w in re.findall(r"[\w\u0590-\u05FF]+", text) if w.lower() not in FILLER_WORDS]
+
+
+def screenshot_request(text: str) -> tuple[bool, str]:
+    """Does this ask for a screenshot, and what else does it ask for?
+
+    Returns (matched, leftover). The leftover is the message minus the phrase
+    that matched, so a request that carries a real instruction as well can
+    still be run as a task.
+    """
+    match = SCREENSHOT_RE.search(text)
+    if not match:
+        return False, text
+    leftover = (text[: match.start()] + " " + text[match.end() :]).strip()
+    leftover = re.sub(r"^[\s,.:;\-ו]+|[\s,.:;\-]+$", "", leftover)
+    return True, leftover
+
+
 HELP = """Send me any instruction and I will run it as a Claude Code task on this computer.
 
 Watching the machine:
-/screenshot - a picture of the screen right now
+/screenshot - a picture of the screen right now (or just ask for one)
 /sys - uptime, CPU, memory, disk, battery
 /ps - the busiest processes
 /open <url or path> - open a site or file on that screen
@@ -762,6 +811,15 @@ def handle_message(message: dict) -> None:
 
     if handle_command(chat_id, text):
         return
+
+    wants_shot, leftover = screenshot_request(text)
+    if wants_shot:
+        spawn(lambda: do_screenshot(chat_id))
+        # Only a request that carries a real instruction beyond the phrase is
+        # worth a Claude call as well.
+        if len(meaningful_words(leftover)) < 3:
+            return
+        text = leftover
 
     worker = worker_for(chat_id)
     worker.queue.put(Job(chat_id, text))
