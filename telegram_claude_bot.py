@@ -425,7 +425,12 @@ def run_once(
         "bufsize": 1,
     }
     if IS_WINDOWS:
-        popen_kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
+        # NEW_PROCESS_GROUP so /stop can send CTRL_BREAK to the whole tree;
+        # NO_WINDOW so claude.exe does not pop a console over the desktop -
+        # pythonw has no console of its own for it to inherit.
+        popen_kwargs["creationflags"] = (
+            subprocess.CREATE_NEW_PROCESS_GROUP | sysmon.CREATE_NO_WINDOW
+        )
     else:
         popen_kwargs["start_new_session"] = True
 

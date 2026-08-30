@@ -108,6 +108,40 @@ else:
 leftovers = list(pathlib.Path(__import__("tempfile").gettempdir()).glob("tgclaude-shot-*"))
 check("screenshot cleans up its temp file", leftovers == [], leftovers)
 
+# --- console-window suppression ----------------------------------------------
+# The bot has no console (pythonw), so every console child would otherwise open
+# a window - which flashes on the desktop and appears in the screenshot itself.
+
+real_is_windows = sysmon.IS_WINDOWS
+check("no creationflags off Windows", sysmon._no_window_kwargs() == {}, sysmon._no_window_kwargs())
+sysmon.IS_WINDOWS = True
+check("CREATE_NO_WINDOW on Windows",
+      sysmon._no_window_kwargs() == {"creationflags": 0x08000000}, sysmon._no_window_kwargs())
+check("the constant matches the Windows API value", sysmon.CREATE_NO_WINDOW == 0x08000000)
+
+# _run must actually pass it through, or the helper is decoration.
+captured: dict = {}
+real_run = sysmon.subprocess.run
+
+
+class _Done:
+    returncode = 0
+    stdout = ""
+    stderr = ""
+
+
+sysmon.subprocess.run = lambda cmd, **kw: (captured.update(kw), _Done())[1]
+sysmon._run(["anything"])
+check("_run passes creationflags", captured.get("creationflags") == 0x08000000, captured)
+sysmon.subprocess.run = real_run
+sysmon.IS_WINDOWS = real_is_windows
+
+# The bot's own claude subprocess needs the flag too, alongside the process
+# group that /stop relies on.
+bot_src = (REPO / "telegram_claude_bot.py").read_text(encoding="utf-8")
+check("the bot suppresses claude's console",
+      "sysmon.CREATE_NO_WINDOW" in bot_src and "CREATE_NEW_PROCESS_GROUP" in bot_src)
+
 # --- open_target -------------------------------------------------------------
 # Nothing here may reach a shell, and only http/https or a real path may open.
 

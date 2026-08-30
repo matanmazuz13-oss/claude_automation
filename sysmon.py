@@ -28,6 +28,18 @@ IS_MAC = sys.platform == "darwin"
 IS_LINUX = sys.platform.startswith("linux")
 
 
+# The bot runs as pythonw, which has no console. Starting a console program
+# from it makes Windows allocate a fresh console *window* - which flashes on
+# screen and lands in the screenshot we were asked to take. CREATE_NO_WINDOW
+# gives the child its console without showing one. The constant is only
+# defined on Windows builds of CPython, so it is spelled out here.
+CREATE_NO_WINDOW = 0x08000000
+
+
+def _no_window_kwargs() -> dict:
+    return {"creationflags": CREATE_NO_WINDOW} if IS_WINDOWS else {}
+
+
 def _run(cmd: list[str], timeout: int = 25) -> tuple[int, str, str]:
     """Run a command, never raising. Returns (returncode, stdout, stderr)."""
     try:
@@ -38,6 +50,7 @@ def _run(cmd: list[str], timeout: int = 25) -> tuple[int, str, str]:
             encoding="utf-8",
             errors="replace",
             timeout=timeout,
+            **_no_window_kwargs(),
         )
         return proc.returncode, proc.stdout.strip(), proc.stderr.strip()
     except FileNotFoundError:
@@ -463,11 +476,11 @@ def open_target(target: str) -> tuple[bool, str]:
         if IS_WINDOWS:
             os.startfile(opened)  # type: ignore[attr-defined]  # noqa: S606
         elif IS_MAC:
-            subprocess.Popen(["open", opened])
+            subprocess.Popen(["open", opened], **_no_window_kwargs())
         else:
             if not shutil.which("xdg-open"):
                 return False, "xdg-open is not installed, so nothing can be opened here."
-            subprocess.Popen(["xdg-open", opened])
+            subprocess.Popen(["xdg-open", opened], **_no_window_kwargs())
     except OSError as exc:
         return False, f"Could not open it: {exc}"
 
