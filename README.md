@@ -17,23 +17,23 @@ Claude Code על המחשב, בתיקייה שבחרת, והתשובה חוזר�
 
 ---
 
-## התקנה — 10 דקות
+## התקנה
 
-### שלב 1: יוצרים בוט בטלגרם
+### שלב 1: יוצרים את הבוט בטלגרם (רק אתה יכול)
 
-1. בטלגרם, חפש את **@BotFather** ופתח איתו צ'אט.
-2. שלח `/newbot`, תן שם ושם משתמש (חייב להסתיים ב־`bot`).
-3. הוא יחזיר לך **טוקן** שנראה ככה: `123456789:AAH...`.
-   הטוקן הזה הוא סיסמה למחשב שלך — אל תשתף אותו ואל תעלה אותו ל־git.
+1. בטלגרם, חפש **@BotFather** (עם הוי הכחול) ולחץ START.
+2. שלח `/newbot`, תן שם תצוגה ואז שם משתמש שמסתיים ב־`bot`.
+3. הוא יחזיר **טוקן** בצורה `7123456789:AAH...`. זו סיסמה למחשב שלך —
+   אל תשתף ואל תעלה ל־git.
 
-### שלב 2: מורידים את הפרויקט למחשב
+### שלב 2: מריצים את אשף ההתקנה
 
 macOS / Linux:
 
 ```bash
 git clone https://github.com/matanmazuz13-oss/claude_automation.git
 cd claude_automation
-cp .env.example .env
+python3 setup.py
 ```
 
 Windows (PowerShell):
@@ -41,76 +41,62 @@ Windows (PowerShell):
 ```powershell
 git clone https://github.com/matanmazuz13-oss/claude_automation.git
 cd claude_automation
-Copy-Item .env.example .env
-notepad .env
+python setup.py
 ```
 
-בווינדוס הפקודה היא `python` (לא `python3`), ואם היא פותחת לך את חנות מיקרוסופט —
-כבה את ה־alias ב־Settings → Apps → Advanced app settings → App execution aliases.
+האשף עושה את כל השאר:
+
+- בודק שיש Python 3.9+ ומאתר את ה־`claude` CLI (כולל `claude.cmd` בווינדוס)
+- מוודא מול טלגרם שהטוקן תקין ומראה לך את שם הבוט
+- **מגלה את ה־chat id לבד** — אומר לך לשלוח הודעה לבוט וקולט אותה
+- שואל איזו תיקייה, ויוצר אותה אם צריך
+- שואל כמה Claude יכול לעשות לבד (שלוש אפשרויות, ראה בהמשך)
+- כותב `.env` עם הרשאות `600`, ומגבה `.env` קודם אם היה
+- **רושם את תפריט הפקודות** בטלגרם — אין צורך ב־`/setcommands` ידני
+- שולח לך הודעת אישור בצ'אט, כדי שתראה שזה באמת עובד
+- מציע להתקין הפעלה אוטומטית עם המחשב
+
+בסוף, להרצה:
+
+```bash
+python3 telegram_claude_bot.py      # בווינדוס: python
+```
+
+לבדיקה של התקנה קיימת בכל רגע:
+
+```bash
+python3 setup.py --check
+```
+
+הערה לווינדוס: הפקודה היא `python` ולא `python3`. אם היא פותחת לך את חנות
+מיקרוסופט — כבה את ה־alias ב־Settings → Apps → Advanced app settings →
+App execution aliases.
 
 דרישות: **Python 3.9+** ו־**Claude Code CLI** מותקן ומחובר לחשבון.
-אין שום ספרייה להתקין — הבוט משתמש רק בספריית התקן של פייתון.
+אין ספריות להתקין — הכול על ספריית התקן של פייתון.
 
-בדוק ש־Claude מותקן ועובד:
+אם `claude -p "say hi"` מבקש ממך להתחבר — התחבר עכשיו. הבוט לא יכול בשבילך.
 
-```bash
-claude --version
-claude -p "say hi"
-```
+### התקנה ידנית
 
-אם הפקודה השנייה מבקשת התחברות — התחבר עכשיו. הבוט לא יכול להתחבר בשבילך.
-
-### שלב 3: ממלאים את `.env`
-
-פתח את `.env` ומלא:
-
-```
-TELEGRAM_BOT_TOKEN=הטוקן שקיבלת מ-BotFather
-ALLOWED_CHAT_IDS=0
-WORK_DIR=/full/path/to/your/project
-```
-
-את `ALLOWED_CHAT_IDS` נתקן בשלב הבא.
-
-### שלב 4: מריצים ומוצאים את ה־chat id
-
-```bash
-python3 telegram_claude_bot.py
-```
-
-עכשיו בטלגרם, שלח לבוט שלך `/id`. הוא יענה עם מספר.
-עצור את הבוט (Ctrl+C), שים את המספר ב־`.env`:
-
-```
-ALLOWED_CHAT_IDS=987654321
-```
-
-והרץ שוב. **זה החלק הכי חשוב באבטחה** — בלי זה כל אחד שימצא את הבוט יוכל להריץ
-פקודות על המחשב שלך. הבוט מסרב לעלות כשהשדה הזה ריק.
-
-### שלב 5: מנסים
-
-שלח לבוט:
-
-```
-תסכם לי מה יש בתיקייה הזאת ומה הפרויקט עושה
-```
-
-אמור לחזור תוך כמה שניות/דקות.
+מעדיף בלי אשף? `cp .env.example .env`, מלא `TELEGRAM_BOT_TOKEN`, `WORK_DIR`
+ו־`ALLOWED_CHAT_IDS`, והרץ. כדי לגלות את ה־chat id: הרץ את הבוט עם ערך זמני,
+שלח לו `/id`, ושים את המספר שחוזר.
 
 ---
 
-## שלב 6: שיישאר דלוק לבד
+## שיישאר דלוק לבד
 
-עד עכשיו הבוט רץ רק כל עוד הטרמינל פתוח. כדי שיעלה לבד עם המחשב:
+בלי זה הבוט רץ רק כל עוד הטרמינל פתוח. **האשף מציע להתקין את זה בשבילך** — הוא
+כותב את הקובץ הנכון עם הנתיבים האמיתיים שלך ומפעיל אותו:
 
-| מערכת | קובץ | פקודה |
-|---|---|---|
-| Linux | `install/claude-telegram-bot.service` | `systemctl --user enable --now claude-telegram-bot` |
-| macOS | `install/com.claude.telegrambot.plist` | `launchctl load ~/Library/LaunchAgents/...` |
-| Windows | `install/run_bot.vbs` | קיצור דרך בתיקיית `shell:startup` |
+| מערכת | מה האשף מתקין |
+|---|---|
+| Windows | `.vbs` בתיקיית ה־Startup — עולה בלי חלון שחור |
+| Linux | systemd user service, כולל `DISPLAY=:0` כדי שצילום מסך יעבוד |
+| macOS | LaunchAgent, נטען מיד |
 
-הוראות מלאות נמצאות כהערות בתוך כל אחד מהקבצים.
+להתקנה ידנית יש תבניות מוכנות ב־`install/`, עם הוראות כהערות בתוך כל קובץ.
 
 **שני דברים שישברו לך את זה אם תשכח:**
 
@@ -211,8 +197,11 @@ ALLOWED_TOOLS=Read Glob Grep Bash(ls *) Bash(cat *) Bash(df *) Bash(ps *) Bash(g
 בלי אינטרנט ובלי חשבון:
 
 ```bash
+python3 setup.py --check          # בודק את ההתקנה שלך בפועל
+
 python3 tests/test_bot.py         # לוגיקת הבוט מקצה לקצה
 python3 tests/test_sysmon.py      # צילום מסך ומצב המערכת
+python3 tests/test_setup.py       # אשף ההתקנה
 python3 tests/test_claude_bin.py  # איתור ה-claude CLI
 ```
 
@@ -233,6 +222,7 @@ python3 tests/test_claude_bin.py  # איתור ה-claude CLI
 | Claude עונה שהוא לא יכול להריץ פקודה | `PERMISSION_MODE=acceptEdits` חוסם shell. ראה טבלה למעלה |
 | התשובה נחתכת | תשובות מעל ~16k תווים נשלחות כקובץ מצורף — חפש אותו בצ'אט |
 | שני מופעים רצים במקביל | טלגרם מרשה רק `getUpdates` אחד. כבה אחד מהם |
+| האשף נתקע על "Waiting..." | הבוט כבר רץ ותופס את החיבור. עצור אותו והרץ את האשף שוב |
 
 לוג: `journalctl --user -u claude-telegram-bot -f` (לינוקס),
 `/tmp/claude-telegram-bot.log` (מאק), או הגדר `LOG_FILE` ב־`.env`.
