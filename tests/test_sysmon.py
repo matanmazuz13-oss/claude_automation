@@ -217,6 +217,44 @@ okay, msg = sysmon.open_target("spotify")
 check("a bare app name routes to launch_app", not okay and "No such application" in msg, msg)
 check("a refused app launches nothing", len(launched) == before, launched[before:])
 
+# --- remote control ----------------------------------------------------------
+
+check("ps_quote wraps in single quotes", sysmon.ps_quote("spotify") == "'spotify'")
+check("ps_quote doubles an embedded quote", sysmon.ps_quote("it's") == "'it''s'", sysmon.ps_quote("it's"))
+check("ps_quote neutralises a command break",
+      sysmon.ps_quote("a'; Remove-Item C:\\ -Recurse; '") == "'a''; Remove-Item C:\\ -Recurse; '''",
+      sysmon.ps_quote("a'; Remove-Item C:\\ -Recurse; '"))
+
+check("media keys cover playback", {"playpause", "next", "previous"} <= set(sysmon.MEDIA_KEYS))
+check("media keys cover volume", {"mute", "volumeup", "volumedown"} <= set(sysmon.MEDIA_KEYS))
+check("play/pause uses the right code", sysmon.MEDIA_KEYS["playpause"] == 179)
+check("volume up uses the right code", sysmon.MEDIA_KEYS["volumeup"] == 175)
+
+okay, msg = sysmon.press_media("nonsense")
+check("an unknown media action is refused", not okay and "Unknown" in msg, msg)
+
+okay, msg = sysmon.close_app("bad; name")
+check("a hostile app name cannot be closed", not okay and "Not an application" in msg, msg)
+
+# list_dir must be honest about what it was given.
+okay, out = sysmon.list_dir("/definitely/not/here")
+check("a missing folder is reported", not okay and "No such folder" in out, out)
+
+okay, out = sysmon.list_dir("relative/path")
+check("a relative path is refused", not okay and "full path" in out, out)
+
+okay, out = sysmon.list_dir(str(REPO))
+check("a real folder lists", okay and "sysmon.py" in out, out[:200])
+check("the listing names the folder", str(REPO) in out)
+check("folders are marked", "[DIR]" in out, out[:300])
+
+okay, out = sysmon.list_dir(str(REPO / "sysmon.py"))
+check("a file says it is a file", okay and "not a folder" in out, out)
+
+empty = pathlib.Path(__import__("tempfile").mkdtemp())
+okay, out = sysmon.list_dir(str(empty))
+check("an empty folder says so", okay and "(empty)" in out, out)
+
 print()
 if failures:
     print(f"{len(failures)} check(s) FAILED: {failures}")

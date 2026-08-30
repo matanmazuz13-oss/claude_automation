@@ -728,6 +728,19 @@ def screenshot_request(text: str) -> tuple[bool, str]:
 
 HELP = """Send me any instruction and I will run it as a Claude Code task on this computer.
 
+Controlling the machine:
+/open <url|app> - open a site, file or app and bring it to the front
+/apps - what has a window open
+/close <app> - close an application
+/play /pause /next /prev - whatever is playing
+/vol up|down|mute - volume
+/lock - lock the screen (everything keeps running)
+/clip - read the clipboard;  /clip <text> - set it
+
+Files:
+/ls <path> - what is in a folder
+/get <path> - send me that file
+
 Watching the machine:
 /screenshot - a picture of the screen right now (or just ask for one)
 /sys - uptime, CPU, memory, disk, battery
@@ -850,6 +863,29 @@ def handle_command(chat_id: str, text: str) -> bool:
         spawn(lambda: do_screenshot(chat_id))
     elif cmd == "open":
         spawn(lambda: do_open(chat_id, arg))
+    elif cmd == "apps":
+        spawn(lambda: send_long(chat_id, sysmon.list_windows(), "windows"))
+    elif cmd == "close":
+        if not arg:
+            send_message(chat_id, "Usage: /close <app>\nFor example: /close spotify")
+        else:
+            spawn(lambda: send_message(chat_id, sysmon.close_app(arg)[1]))
+    elif cmd in ("play", "pause", "playpause"):
+        spawn(lambda: do_media(chat_id, "playpause", "Play/pause sent."))
+    elif cmd in ("next", "skip"):
+        spawn(lambda: do_media(chat_id, "next", "Skipped forward."))
+    elif cmd in ("prev", "previous", "back"):
+        spawn(lambda: do_media(chat_id, "previous", "Skipped back."))
+    elif cmd in ("vol", "volume"):
+        spawn(lambda: do_volume(chat_id, arg))
+    elif cmd == "lock":
+        spawn(lambda: do_lock(chat_id))
+    elif cmd in ("clip", "clipboard"):
+        spawn(lambda: do_clipboard(chat_id, arg))
+    elif cmd in ("ls", "dir", "files"):
+        spawn(lambda: do_ls(chat_id, arg))
+    elif cmd == "get":
+        spawn(lambda: do_get(chat_id, arg))
 
     else:
         return False
@@ -871,6 +907,88 @@ def do_open(chat_id: str, target: str) -> None:
         image, _ = sysmon.screenshot()
         if image:
             send_photo(chat_id, "screen.png", image, caption=time.strftime("%H:%M:%S"))
+
+
+VOLUME_STEPS = 5   # each key press moves the system volume about 2%
+
+
+def do_media(chat_id: str, action: str, done: str) -> None:
+    okay, problem = sysmon.press_media(action)
+    send_message(chat_id, done if okay else (problem or f"Could not send {action}."))
+
+
+def do_volume(chat_id: str, arg: str) -> None:
+    choice = arg.strip().lower()
+    actions = {
+        "up": ("volumeup", VOLUME_STEPS, "Volume up."),
+        "down": ("volumedown", VOLUME_STEPS, "Volume down."),
+        "mute": ("mute", 1, "Muted (send it again to unmute)."),
+        "unmute": ("mute", 1, "Unmuted (this toggles, so check /screenshot)."),
+    }
+    if choice not in actions:
+        send_message(chat_id, "Usage: /vol up | down | mute")
+        return
+    action, times, done = actions[choice]
+    okay, problem = sysmon.press_media(action, times)
+    send_message(chat_id, done if okay else (problem or "Could not change the volume."))
+
+
+def do_lock(chat_id: str) -> None:
+    okay, problem = sysmon.lock_screen()
+    send_message(
+        chat_id,
+        "Screen locked. Everything keeps running behind it, including me."
+        if okay else (problem or "Could not lock the screen."),
+    )
+
+
+def do_clipboard(chat_id: str, arg: str) -> None:
+    if arg:
+        okay, message = sysmon.clipboard_set(arg)
+        send_message(chat_id, message)
+        return
+    okay, content = sysmon.clipboard_get()
+    send_long(chat_id, content if okay else content, "clipboard")
+
+
+def do_ls(chat_id: str, arg: str) -> None:
+    entry = state.get(chat_id)
+    target = arg.strip() or (entry.get("work_dir") or DEFAULT_WORK_DIR)
+    okay, listing = sysmon.list_dir(target)
+    send_long(chat_id, listing, "listing")
+
+
+# Telegram accepts uploads up to 50MB; stop short of it so the failure is a
+# clear message rather than a rejected upload.
+MAX_UPLOAD_BYTES = 45 * 1024 * 1024
+
+
+def do_get(chat_id: str, arg: str) -> None:
+    if not arg:
+        send_message(chat_id, "Usage: /get <full path>\nUse /ls to find it first.")
+        return
+    entry = state.get(chat_id)
+    path = Path(os.path.expanduser(arg.strip().strip('"').strip("\'")))
+    if not path.is_absolute():
+        path = Path(entry.get("work_dir") or DEFAULT_WORK_DIR) / path
+    if not path.is_file():
+        send_message(chat_id, f"No such file:\n{path}")
+        return
+    size = path.stat().st_size
+    if size > MAX_UPLOAD_BYTES:
+        send_message(
+            chat_id,
+            f"{path.name} is {sysmon.human_bytes(size)}. Telegram caps uploads at "
+            "50MB - zip it or split it first.",
+        )
+        return
+    send_chat_action(chat_id, "upload_document")
+    try:
+        content = path.read_bytes()
+    except OSError as exc:
+        send_message(chat_id, f"Could not read it: {exc}")
+        return
+    send_document(chat_id, path.name, content, caption=f"{sysmon.human_bytes(size)}")
 
 
 def do_screenshot(chat_id: str) -> None:

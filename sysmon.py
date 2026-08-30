@@ -62,6 +62,15 @@ def _run(cmd: list[str], timeout: int = 25) -> tuple[int, str, str]:
         return 1, "", str(exc)
 
 
+def ps_quote(value: str) -> str:
+    """Quote a value as a PowerShell single-quoted literal.
+
+    Single quotes suppress every form of expansion, and a doubled quote is the
+    escape - so a value quoted this way can never become code.
+    """
+    return "'" + value.replace("'", "''") + "'"
+
+
 def _powershell(script: str, timeout: int = 25) -> tuple[int, str, str]:
     return _run(
         [
@@ -491,16 +500,8 @@ def launch_app(name: str) -> tuple[bool, str]:
     if not APP_NAME_RE.match(name):
         return False, f"Not a URL, a file, or an application name:\n{name}"
     if IS_WINDOWS:
-        # The name travels as its own argv entry, never spliced into the
-        # command string, so it cannot turn into a second command.
-        code, _, err = _run(
-            [
-                "powershell", "-NoProfile", "-NonInteractive",
-                "-ExecutionPolicy", "Bypass",
-                "-Command", "Start-Process -FilePath $args[0] -ErrorAction Stop",
-                name,
-            ],
-            timeout=25,
+        code, _, err = _powershell(
+            f"Start-Process -FilePath {ps_quote(name)} -ErrorAction Stop", timeout=25
         )
     elif IS_MAC:
         code, _, err = _run(["open", "-a", name], timeout=25)
@@ -580,3 +581,222 @@ def open_target(target: str) -> tuple[bool, str]:
         "If the screen is locked it is waiting behind the lock screen - "
         "/screenshot will show you."
     )
+
+
+# --------------------------------------------------------------------------
+# Remote control: media, volume, windows, clipboard, files
+# --------------------------------------------------------------------------
+
+# SendKeys maps these character codes onto the keyboard's media keys, which is
+# the only way to drive whatever happens to be playing without knowing which
+# player it is.
+MEDIA_KEYS = {
+    "playpause": 179,
+    "next": 176,
+    "previous": 177,
+    "stop": 178,
+    "mute": 173,
+    "volumedown": 174,
+    "volumeup": 175,
+}
+
+# playerctl speaks MPRIS, which every Linux player worth using implements.
+LINUX_MEDIA = {
+    "playpause": "play-pause",
+    "next": "next",
+    "previous": "previous",
+    "stop": "stop",
+}
+
+MAC_MEDIA = {
+    "playpause": 16,   # NX_KEYTYPE_PLAY
+    "next": 17,
+    "previous": 18,
+}
+
+
+def press_media(action: str, times: int = 1) -> tuple[bool, str]:
+    """Press a media or volume key `times` times."""
+    if action not in MEDIA_KEYS:
+        return False, f"Unknown media action: {action}"
+
+    if IS_WINDOWS:
+        code = MEDIA_KEYS[action]
+        script = (
+            "$w = New-Object -ComObject WScript.Shell; "
+            f"1..{int(times)} | ForEach-Object {{ $w.SendKeys([char]{code}); Start-Sleep -Milliseconds 40 }}"
+        )
+        status, _, err = _powershell(script, timeout=25)
+        return (status == 0), (err[:200] if status else "")
+
+    if IS_MAC:
+        if action in MAC_MEDIA:
+            key = MAC_MEDIA[action]
+            status, _, err = _run([
+                "osascript", "-e",
+                f'tell application "System Events" to key code {key}',
+            ])
+            return (status == 0), (err[:200] if status else "")
+        step = {"volumeup": "+10", "volumedown": "-10"}.get(action)
+        if step:
+            status, _, err = _run([
+                "osascript", "-e",
+                f"set volume output volume (output volume of (get volume settings) {step[0]} {step[1:]})",
+            ])
+            return (status == 0), (err[:200] if status else "")
+        if action == "mute":
+            status, _, err = _run(["osascript", "-e", "set volume with output muted"])
+            return (status == 0), (err[:200] if status else "")
+        return False, f"{action} is not supported on macOS here."
+
+    if action in LINUX_MEDIA:
+        if not shutil.which("playerctl"):
+            return False, "playerctl is not installed (sudo apt install playerctl)."
+        status, _, err = _run(["playerctl", LINUX_MEDIA[action]])
+        return (status == 0), (err[:200] if status else "")
+    if not shutil.which("amixer"):
+        return False, "amixer is not installed, so volume cannot be changed here."
+    arg = {"volumeup": "5%+", "volumedown": "5%-", "mute": "toggle"}[action]
+    status, _, err = _run(["amixer", "-q", "set", "Master", arg])
+    return (status == 0), (err[:200] if status else "")
+
+
+def lock_screen() -> tuple[bool, str]:
+    """Lock the session, leaving everything running behind it."""
+    if IS_WINDOWS:
+        code, _, err = _run(["rundll32.exe", "user32.dll,LockWorkStation"])
+    elif IS_MAC:
+        code, _, err = _run([
+            "osascript", "-e",
+            'tell application "System Events" to keystroke "q" using {control down, command down}',
+        ])
+    elif shutil.which("loginctl"):
+        code, _, err = _run(["loginctl", "lock-session"])
+    else:
+        return False, "No way to lock the screen on this system."
+    return (code == 0), (err[:200] if code else "")
+
+
+def list_windows(limit: int = 20) -> str:
+    """The applications with a visible window, as they appear on the taskbar."""
+    if IS_WINDOWS:
+        script = (
+            "Get-Process -ErrorAction SilentlyContinue | "
+            "Where-Object { $_.MainWindowTitle -ne '' } | "
+            f"Select-Object -First {int(limit)} | "
+            "ForEach-Object { $_.ProcessName + '  |  ' + $_.MainWindowTitle }"
+        )
+        code, out, err = _powershell(script)
+        if code != 0:
+            return f"Could not list windows.\n{err[:200]}"
+        return out or "Nothing has a window open right now."
+
+    if IS_MAC:
+        code, out, _ = _run([
+            "osascript", "-e",
+            'tell application "System Events" to get name of every process whose visible is true',
+        ])
+        return out.replace(", ", "\n") if code == 0 and out else "Could not list windows."
+
+    if shutil.which("wmctrl"):
+        code, out, _ = _run(["wmctrl", "-l"])
+        if code == 0:
+            return "\n".join(out.splitlines()[:limit]) or "No windows open."
+    return "Install wmctrl to list windows here (sudo apt install wmctrl)."
+
+
+def close_app(name: str) -> tuple[bool, str]:
+    """Ask an application to close, the same way clicking its X would."""
+    if not APP_NAME_RE.match(name):
+        return False, f"Not an application name: {name}"
+
+    if IS_WINDOWS:
+        script = (
+            f"$p = Get-Process -Name {ps_quote(name)} -ErrorAction SilentlyContinue; "
+            "if (-not $p) { Write-Output 'NOTRUNNING'; exit 0 }; "
+            "$n = 0; $p | ForEach-Object { if ($_.CloseMainWindow()) { $n++ } }; "
+            "Write-Output $n"
+        )
+        code, out, err = _powershell(script)
+        if code != 0:
+            return False, f"Could not close {name}.\n{err[:200]}"
+        if out.strip() == "NOTRUNNING":
+            return False, f"{name} is not running."
+        return True, f"Asked {name} to close ({out.strip()} window(s))."
+
+    if IS_MAC:
+        code, _, err = _run(["osascript", "-e", f'tell application "{name}" to quit'])
+        return (code == 0), (f"Closed {name}." if code == 0 else err[:200])
+
+    code, _, err = _run(["pkill", "-TERM", "-x", name])
+    return (code == 0), (f"Closed {name}." if code == 0 else f"{name} is not running.")
+
+
+def clipboard_get() -> tuple[bool, str]:
+    if IS_WINDOWS:
+        code, out, err = _powershell("Get-Clipboard -Raw")
+    elif IS_MAC:
+        code, out, err = _run(["pbpaste"])
+    elif shutil.which("xclip"):
+        code, out, err = _run(["xclip", "-selection", "clipboard", "-o"])
+    else:
+        return False, "Install xclip to read the clipboard here."
+    if code != 0:
+        return False, f"Could not read the clipboard.\n{err[:200]}"
+    return True, out or "(the clipboard is empty)"
+
+
+def clipboard_set(text: str) -> tuple[bool, str]:
+    if IS_WINDOWS:
+        code, _, err = _powershell(f"Set-Clipboard -Value {ps_quote(text)}")
+    elif IS_MAC:
+        code, err = _pipe_into(["pbcopy"], text)
+    elif shutil.which("xclip"):
+        code, err = _pipe_into(["xclip", "-selection", "clipboard"], text)
+    else:
+        return False, "Install xclip to set the clipboard here."
+    if code != 0:
+        return False, f"Could not set the clipboard.\n{err[:200]}"
+    return True, "Copied to the clipboard there."
+
+
+def _pipe_into(cmd: list[str], text: str) -> tuple[int, str]:
+    try:
+        proc = subprocess.run(
+            cmd, input=text, text=True, capture_output=True, timeout=15,
+            **_no_window_kwargs(),
+        )
+        return proc.returncode, proc.stderr.strip()
+    except (OSError, subprocess.SubprocessError) as exc:
+        return 1, str(exc)
+
+
+def list_dir(path: str, limit: int = 60) -> tuple[bool, str]:
+    """A directory listing, folders first, with sizes."""
+    target = Path(os.path.expanduser(path)).expanduser()
+    if not target.is_absolute():
+        return False, f"Give a full path.\n{target}"
+    if not target.exists():
+        return False, f"No such folder:\n{target}"
+    if target.is_file():
+        return True, f"{target.name}  {human_bytes(target.stat().st_size)}\n(that is a file, not a folder)"
+
+    try:
+        entries = sorted(target.iterdir(), key=lambda p: (p.is_file(), p.name.lower()))
+    except OSError as exc:
+        return False, f"Could not read it: {exc}"
+
+    lines = [str(target), ""]
+    for entry in entries[:limit]:
+        try:
+            if entry.is_dir():
+                lines.append(f"[DIR]  {entry.name}")
+            else:
+                lines.append(f"{human_bytes(entry.stat().st_size):>8}  {entry.name}")
+        except OSError:
+            lines.append(f"       {entry.name}  (unreadable)")
+    if len(entries) > limit:
+        lines.append(f"... and {len(entries) - limit} more")
+    if len(entries) == 0:
+        lines.append("(empty)")
+    return True, "\n".join(lines)

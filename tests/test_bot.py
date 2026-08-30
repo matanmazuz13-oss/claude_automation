@@ -433,6 +433,108 @@ snap = wait_for(lambda s: any("private" in t for t in texts(s[mark:])), timeout=
 check("unauthorized chat cannot screenshot", not any(m == "sendPhoto" for m, _ in snap[mark:]))
 
 # --------------------------------------------------------------------------
+# Remote control commands
+# --------------------------------------------------------------------------
+
+calls_media: list[tuple[str, int]] = []
+bot.sysmon.press_media = lambda action, times=1: (calls_media.append((action, times)), (True, ""))[1]
+
+for command, expected in [("/play", "playpause"), ("/pause", "playpause"),
+                          ("/next", "next"), ("/prev", "previous")]:
+    calls_media.clear()
+    mark = len(sent)
+    push(555, command)
+    wait_for(lambda s: len(texts(s[mark:])) > 0, timeout=20)
+    check(f"{command} sends {expected}", calls_media and calls_media[-1][0] == expected, calls_media)
+
+calls_media.clear()
+mark = len(sent)
+push(555, "/vol up")
+snap = wait_for(lambda s: any("Volume up" in t for t in texts(s[mark:])), timeout=20)
+check("/vol up raises the volume", calls_media and calls_media[-1][0] == "volumeup", calls_media)
+check("/vol up presses more than once", calls_media and calls_media[-1][1] > 1, calls_media)
+
+mark = len(sent)
+push(555, "/vol sideways")
+snap = wait_for(lambda s: any("Usage: /vol" in t for t in texts(s[mark:])), timeout=20)
+check("a bad /vol argument explains itself", any("Usage: /vol" in t for t in texts(snap[mark:])))
+
+bot.sysmon.lock_screen = lambda: (True, "")
+mark = len(sent)
+push(555, "/lock")
+snap = wait_for(lambda s: any("locked" in t for t in texts(s[mark:])), timeout=20)
+check("/lock locks the screen", any("Screen locked" in t for t in texts(snap[mark:])))
+
+bot.sysmon.list_windows = lambda limit=20: "chrome  |  GitHub\nspotify  |  Sicko Mode"
+mark = len(sent)
+push(555, "/apps")
+snap = wait_for(lambda s: any("spotify" in t for t in texts(s[mark:])), timeout=20)
+check("/apps lists windows", any("Sicko Mode" in t for t in texts(snap[mark:])))
+
+closed: list[str] = []
+bot.sysmon.close_app = lambda name: (closed.append(name), (True, f"Asked {name} to close."))[1]
+mark = len(sent)
+push(555, "/close spotify")
+snap = wait_for(lambda s: any("to close" in t for t in texts(s[mark:])), timeout=20)
+check("/close closes the named app", closed == ["spotify"], closed)
+mark = len(sent)
+push(555, "/close")
+snap = wait_for(lambda s: any("Usage: /close" in t for t in texts(s[mark:])), timeout=20)
+check("/close with no argument explains itself", any("Usage: /close" in t for t in texts(snap[mark:])))
+
+bot.sysmon.clipboard_get = lambda: (True, "copied text here")
+clip_set: list[str] = []
+bot.sysmon.clipboard_set = lambda text: (clip_set.append(text), (True, "Copied to the clipboard there."))[1]
+mark = len(sent)
+push(555, "/clip")
+snap = wait_for(lambda s: any("copied text here" in t for t in texts(s[mark:])), timeout=20)
+check("/clip reads the clipboard", any("copied text here" in t for t in texts(snap[mark:])))
+mark = len(sent)
+push(555, "/clip hello there")
+snap = wait_for(lambda s: any("Copied to the clipboard" in t for t in texts(s[mark:])), timeout=20)
+check("/clip <text> sets the clipboard", clip_set == ["hello there"], clip_set)
+
+# /ls and /get work against the real filesystem.
+listing_dir = WORK / "listing"
+listing_dir.mkdir(exist_ok=True)
+(listing_dir / "notes.txt").write_text("hello")
+mark = len(sent)
+push(555, f"/ls {listing_dir}")
+snap = wait_for(lambda s: any("notes.txt" in t for t in texts(s[mark:])), timeout=20)
+check("/ls lists a folder", any("notes.txt" in t for t in texts(snap[mark:])))
+
+mark = len(sent)
+push(555, f"/get {listing_dir / 'notes.txt'}")
+snap = wait_for(lambda s: any(m == "sendDocument" for m, _ in s[mark:]), timeout=20)
+check("/get sends the file", any(m == "sendDocument" for m, _ in snap[mark:]))
+
+mark = len(sent)
+push(555, "/get /no/such/file.txt")
+snap = wait_for(lambda s: any("No such file" in t for t in texts(s[mark:])), timeout=20)
+check("/get reports a missing file", any("No such file" in t for t in texts(snap[mark:])))
+check("a missing file uploads nothing", not any(m == "sendDocument" for m, _ in snap[mark:]))
+
+mark = len(sent)
+push(555, "/get")
+snap = wait_for(lambda s: any("Usage: /get" in t for t in texts(s[mark:])), timeout=20)
+check("/get with no argument explains itself", any("Usage: /get" in t for t in texts(snap[mark:])))
+
+big = listing_dir / "big.bin"
+big.write_bytes(b"0" * 100)
+real_max = bot.MAX_UPLOAD_BYTES
+bot.MAX_UPLOAD_BYTES = 50
+mark = len(sent)
+push(555, f"/get {big}")
+snap = wait_for(lambda s: any("50MB" in t for t in texts(s[mark:])), timeout=20)
+check("an oversized /get is refused with a reason", any("50MB" in t for t in texts(snap[mark:])), texts(snap[mark:]))
+bot.MAX_UPLOAD_BYTES = real_max
+
+mark = len(sent)
+push(999, "/lock")
+snap = wait_for(lambda s: any("private" in t for t in texts(s[mark:])), timeout=15)
+check("an unauthorized chat cannot lock the screen", any("This bot is private" in t for t in texts(snap[mark:])))
+
+# --------------------------------------------------------------------------
 # Files sent in the chat
 # --------------------------------------------------------------------------
 
