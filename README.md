@@ -203,6 +203,11 @@ ALLOWED_TOOLS=Read Glob Grep Bash(ls *) Bash(cat *) Bash(df *) Bash(ps *) Bash(g
    דרך אמצע: להישאר על `acceptEdits` ולאשר כלים ספציפיים —
    `ALLOWED_TOOLS=Bash(git *) Bash(npm test*)` ו־`DISALLOWED_TOOLS=Bash(rm *)`.
 
+5. **`EXTRA_DIRS` קובע לאן Claude יכול להגיע.** גם ב־`bypassPermissions` הוא
+   מוגבל ל־`WORK_DIR` בלבד — Downloads ושולחן העבודה בלתי נראים לו. האשף שואל
+   על זה, ואפשר לפתוח עד כל תיקיית המשתמש. ככל שזה רחב יותר, כך טעות בניסוח
+   מגיעה רחוק יותר.
+
 4. **תשומת לב לתוכן זר.** אם Claude קורא באג־ריפורט, אימייל או דף אינטרנט
    שמכיל הוראות — הוא עלול להתייחס אליהן. זו סיבה טובה נוספת לא לתת
    `bypassPermissions` על תיקייה עם דברים יקרי ערך.

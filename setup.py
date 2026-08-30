@@ -198,6 +198,7 @@ def render_env(
     permission_mode: str,
     allowed_tools: str = "",
     claude_bin: str = "",
+    extra_dirs: str = "",
 ) -> str:
     """Build the .env file contents. Pure, so it can be tested."""
     lines = [
@@ -216,6 +217,12 @@ def render_env(
             "# Read-only allowlist: plain-language questions about this machine work,",
             "# but nothing can modify anything.",
             f"ALLOWED_TOOLS={allowed_tools}",
+        ]
+    if extra_dirs:
+        lines += [
+            "",
+            "# Folders outside WORK_DIR that Claude may also reach, comma separated.",
+            f"EXTRA_DIRS={extra_dirs}",
         ]
     if claude_bin:
         lines += [
@@ -531,8 +538,48 @@ def current_choice(existing_mode: str, existing_tools: str) -> str:
     return ""
 
 
+def prompt_scope(work_dir: str, existing: str) -> str:
+    """Which folders outside the working directory Claude may reach."""
+    heading("Step 4 - Which folders Claude may reach")
+    info("Claude is confined to the working directory unless told otherwise.")
+    info("Anything outside it is invisible to it - including your Downloads.")
+    print()
+    home = Path.home()
+    common = [home / "Downloads", home / "Desktop", home / "Documents"]
+    print(f"    1) Only {work_dir}  (default)")
+    print("    2) Also Downloads, Desktop and Documents")
+    print(f"    3) Your whole user folder - {home}")
+    print()
+    if existing:
+        info(f"Currently also: {existing}")
+
+    default = "1"
+    if existing:
+        default = "3" if existing.strip() == str(home) else "2"
+        info("Press Enter to keep it.")
+
+    choice = ask("Choose 1, 2 or 3", default)
+    if existing and choice == default:
+        # "Keep it" has to mean exactly what is already there, not a fresh
+        # guess at which common folders happen to exist right now.
+        ok("Keeping the folders already granted")
+        return existing
+    if choice == "3":
+        ok(f"Claude may reach everything under {home}")
+        return str(home)
+    if choice == "2":
+        picked = [str(p) for p in common if p.is_dir()]
+        if not picked:
+            warn("None of those folders exist; keeping the working directory only.")
+            return ""
+        ok("Claude may also reach: " + ", ".join(Path(p).name for p in picked))
+        return ",".join(picked)
+    ok("Claude stays inside the working directory")
+    return ""
+
+
 def prompt_permission(existing_mode: str, existing_tools: str) -> tuple[str, str]:
-    heading("Step 4 - How much Claude may do unattended")
+    heading("Step 5 - How much Claude may do unattended")
     info("Nobody is at the keyboard to approve anything, so this decides what is")
     info("pre-approved. You can change it later by editing .env.")
     print()
@@ -559,7 +606,7 @@ def prompt_permission(existing_mode: str, existing_tools: str) -> tuple[str, str
 
 
 def register_commands(token: str) -> None:
-    heading("Step 5 - Command menu")
+    heading("Step 6 - Command menu")
     payload = {"commands": [{"command": c, "description": d} for c, d in BOT_COMMANDS]}
     result, error = telegram(token, "setMyCommands", payload)
     if result:
@@ -570,7 +617,7 @@ def register_commands(token: str) -> None:
 
 
 def write_env(contents: str) -> None:
-    heading("Step 6 - Writing .env")
+    heading("Step 7 - Writing .env")
     if ENV_PATH.is_file():
         backup = ENV_PATH.with_suffix(".env.bak")
         try:
@@ -646,6 +693,8 @@ def run_check() -> int:
 
     mode = values.get("PERMISSION_MODE", "acceptEdits")
     ok(f"Permission mode: {mode}" + (" + read-only allowlist" if values.get("ALLOWED_TOOLS") else ""))
+    extra = values.get("EXTRA_DIRS", "")
+    ok(f"Also reachable: {extra}" if extra else "Reachable: the working directory only")
 
     print()
     if problems:
@@ -691,15 +740,16 @@ def main() -> int:
     token = prompt_token(existing.get("TELEGRAM_BOT_TOKEN", ""))
     chat_id = discover_chat_id(token, existing.get("ALLOWED_CHAT_IDS", ""))
     work_dir = prompt_work_dir(existing.get("WORK_DIR", ""))
+    extra_dirs = prompt_scope(work_dir, existing.get("EXTRA_DIRS", ""))
     mode, tools = prompt_permission(
         existing.get("PERMISSION_MODE", ""), existing.get("ALLOWED_TOOLS", "")
     )
 
     register_commands(token)
-    write_env(render_env(token, chat_id, work_dir, mode, tools, claude_bin))
+    write_env(render_env(token, chat_id, work_dir, mode, tools, claude_bin, extra_dirs))
     send_confirmation(token, chat_id)
 
-    heading("Step 7 - Start at login")
+    heading("Step 8 - Start at login")
     info("Otherwise the bot only runs while a terminal window stays open.")
     if ask_yes("Install autostart now?", True):
         install_autostart()

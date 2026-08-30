@@ -85,6 +85,10 @@ PERMISSION_MODE = env("PERMISSION_MODE") or "acceptEdits"
 MODEL = env("MODEL")
 ALLOWED_TOOLS = env("ALLOWED_TOOLS")
 DISALLOWED_TOOLS = env("DISALLOWED_TOOLS")
+# Claude confines its file tools to the working directory. Every extra folder
+# listed here is handed over with --add-dir, which is the only way it can
+# reach Downloads, the Desktop, or anything else outside WORK_DIR.
+EXTRA_DIRS = [d.strip() for d in env("EXTRA_DIRS").split(",") if d.strip()]
 TASK_TIMEOUT = int(env("TASK_TIMEOUT_SECONDS") or "1800")
 STATE_FILE = Path(env("STATE_FILE") or (SCRIPT_DIR / "bot_state.json"))
 LOG_FILE = env("LOG_FILE")
@@ -442,6 +446,8 @@ def build_command(prompt: str, session_id: str | None) -> list[str]:
         "--permission-mode",
         PERMISSION_MODE,
     ]
+    for extra in EXTRA_DIRS:
+        cmd += ["--add-dir", extra]
     if session_id:
         cmd += ["--resume", session_id]
     if MODEL:

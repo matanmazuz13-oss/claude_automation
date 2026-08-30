@@ -317,6 +317,17 @@ check("passes -p prompt", argv[argv.index("-p") + 1] == "summarize this project"
 check("passes stream-json", "stream-json" in argv, argv)
 check("passes permission mode", argv[argv.index("--permission-mode") + 1] == "acceptEdits", argv)
 check("passes model", argv[argv.index("--model") + 1] == "opus", argv)
+
+# Extra folders must reach Claude as --add-dir, or they do nothing at all.
+real_extra = bot.EXTRA_DIRS
+bot.EXTRA_DIRS = [r"C:\Users\admin\Downloads", r"C:\Users\admin\Desktop"]
+built = bot.build_command("do a thing", None)
+check("each extra folder becomes --add-dir", built.count("--add-dir") == 2, built)
+check("the extra folders are passed verbatim",
+      built[built.index("--add-dir") + 1] == r"C:\Users\admin\Downloads", built)
+bot.EXTRA_DIRS = []
+check("no extra folders means no --add-dir", "--add-dir" not in bot.build_command("x", None))
+bot.EXTRA_DIRS = real_extra
 check("first run has no --resume", "--resume" not in argv, argv)
 check("session id persisted", read_state()["555"]["session_id"] == "sess-abc", read_state())
 

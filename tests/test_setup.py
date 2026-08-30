@@ -65,7 +65,13 @@ check("render_env writes the mode", parsed.get("PERMISSION_MODE") == "acceptEdit
 check("render_env writes allowed tools", parsed.get("ALLOWED_TOOLS") == "Read Grep", parsed)
 check("render_env writes claude bin", parsed.get("CLAUDE_BIN") == "/usr/bin/claude", parsed)
 
+with_dirs = parse_env(wiz.render_env(
+    "1:B", "9", "/tmp", "bypassPermissions", "", "", "/home/me/Downloads,/home/me/Desktop"))
+check("render_env writes extra dirs",
+      with_dirs.get("EXTRA_DIRS") == "/home/me/Downloads,/home/me/Desktop", with_dirs)
+
 lean = parse_env(wiz.render_env("1:B", "9", "/tmp", "bypassPermissions"))
+check("render_env omits empty extra dirs", "EXTRA_DIRS" not in lean, lean)
 check("render_env omits empty allowed tools", "ALLOWED_TOOLS" not in lean, lean)
 check("render_env omits empty claude bin", "CLAUDE_BIN" not in lean, lean)
 
@@ -211,6 +217,7 @@ answers = iter([
     "8123456789:AAtestTokenForTheWizard",  # token
     str(work),                             # work dir
     "y",                                   # create it
+    "1",                                   # folder scope: working dir only
     "1",                                   # permission: read-only
     "n",                                   # skip autostart
 ])
@@ -237,6 +244,7 @@ check("wizard saved the token", written.get("TELEGRAM_BOT_TOKEN") == "8123456789
 check("wizard saved the discovered chat id", written.get("ALLOWED_CHAT_IDS") == "424242", written)
 check("wizard saved the work dir", written.get("WORK_DIR") == str(work), written)
 check("wizard applied the read-only choice", written.get("PERMISSION_MODE") == "acceptEdits" and "ALLOWED_TOOLS" in written, written)
+check("wizard granted no extra folders", "EXTRA_DIRS" not in written, written)
 
 methods = [m for m, _ in calls]
 check("wizard validated the token", "getMe" in methods, methods)
@@ -330,6 +338,36 @@ try:
 finally:
     sys.stdout = real_stdout
 check("Enter keeps the read-only allowlist", mode == "acceptEdits" and tools, (mode, tools))
+# Folder scope: Enter must keep what is already granted.
+seen_default.clear()
+cap = _io.StringIO()
+sys.stdout = cap
+try:
+    kept = wiz.prompt_scope("/work", "/home/me/Downloads,/home/me/Desktop")
+finally:
+    sys.stdout = real_stdout
+check("Enter keeps the granted folders", kept, kept)
+check("the scope prompt shows what is granted", "Currently also:" in cap.getvalue(), cap.getvalue())
+
+wiz.ask = lambda prompt, default="": "1"
+cap = _io.StringIO()
+sys.stdout = cap
+try:
+    none_granted = wiz.prompt_scope("/work", "")
+finally:
+    sys.stdout = real_stdout
+check("choosing 1 grants nothing extra", none_granted == "", none_granted)
+
+wiz.ask = lambda prompt, default="": "3"
+cap = _io.StringIO()
+sys.stdout = cap
+try:
+    whole_home = wiz.prompt_scope("/work", "")
+finally:
+    sys.stdout = real_stdout
+check("choosing 3 grants the home folder", whole_home == str(pathlib.Path.home()), whole_home)
+
+wiz.ask = lambda prompt, default="": seen_default.setdefault(prompt, default) or default
 check("a fresh install still defaults to 2", (lambda: (seen_default.clear(), wiz.prompt_permission("", ""), seen_default.get("Choose 1, 2 or 3"))[2])() == "2", seen_default)
 
 srv.shutdown()
