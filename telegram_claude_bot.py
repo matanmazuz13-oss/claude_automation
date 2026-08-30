@@ -105,6 +105,21 @@ log = logging.getLogger("tg-claude")
 # --------------------------------------------------------------------------
 
 
+# HTTP 409 means another copy of this bot holds Telegram's single allowed
+# polling connection. That never clears on its own, so it needs a different
+# message from a transient network blip - and it needs saying once, not on
+# every retry.
+CONFLICT_HELP = (
+    "Another copy of this bot is already connected to Telegram, so this one "
+    "cannot receive anything. Telegram allows only one at a time.\n"
+    "        This window is the spare - close it with Ctrl+C and the other copy "
+    "keeps working.\n"
+    "        To see the background copy:  Get-Process pythonw\n"
+    "        To stop it instead:          Stop-Process -Name pythonw"
+)
+_warned: set[str] = set()
+
+
 def api_call(method: str, payload: dict, timeout: int = 60) -> dict | list | None:
     """POST a JSON request to the Bot API. Returns the `result` field or None."""
     data = json.dumps(payload).encode("utf-8")
@@ -118,6 +133,12 @@ def api_call(method: str, payload: dict, timeout: int = 60) -> dict | list | Non
             body = json.loads(resp.read().decode("utf-8"))
     except urllib.error.HTTPError as exc:
         detail = exc.read().decode("utf-8", "replace")[:500]
+        if exc.code == 409:
+            if "conflict" not in _warned:
+                _warned.add("conflict")
+                log.warning("%s", CONFLICT_HELP)
+            return None
+        _warned.discard("conflict")
         log.warning("%s failed: HTTP %s %s", method, exc.code, detail)
         return None
     except (urllib.error.URLError, TimeoutError, OSError) as exc:

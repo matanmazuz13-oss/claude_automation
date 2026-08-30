@@ -84,7 +84,9 @@ STALE = write_fake_claude(
 
 sent: list[tuple[str, dict]] = []
 pending: list[dict] = []
-reject: set[str] = set()   # API methods the fake server should refuse
+reject: set[str] = set()   # API methods the fake server should refuse (400)
+conflict: set[str] = set() # API methods that should answer 409, as Telegram
+                           # does when a second copy is already polling
 lock = threading.Lock()
 msg_seq = [1000]
 
@@ -102,6 +104,20 @@ class Handler(http.server.BaseHTTPRequestHandler):
             payload = {"_multipart_bytes": len(raw)}
         with lock:
             sent.append((method, payload))
+
+        if method in conflict:
+            body = json.dumps({
+                "ok": False,
+                "error_code": 409,
+                "description": "Conflict: terminated by other getUpdates request; "
+                               "make sure that only one bot instance is running",
+            }).encode()
+            self.send_response(409)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
 
         if method in reject:
             body = json.dumps({"ok": False, "description": "rejected by test"}).encode()
@@ -381,6 +397,30 @@ mark = len(sent)
 push(999, "/screenshot")
 snap = wait_for(lambda s: any("private" in t for t in texts(s[mark:])), timeout=15)
 check("unauthorized chat cannot screenshot", not any(m == "sendPhoto" for m, _ in snap[mark:]))
+
+# A 409 means a second copy is already polling. That never clears by itself,
+# so it must read as a fixable mistake and be said once, not once per retry.
+import logging as _logging
+records: list[str] = []
+
+class _Grab(_logging.Handler):
+    def emit(self, record): records.append(record.getMessage())
+
+bot.log.addHandler(_Grab())
+bot._warned.clear()
+conflict.add("getUpdates")
+snap = wait_for(lambda s: any("only one at a time" in r for r in records), timeout=25)
+conflicts = [r for r in records if "only one at a time" in r]
+check("a conflict is explained, not dumped as JSON", len(conflicts) == 1, records[-2:])
+check("the conflict message says how to fix it", "Ctrl+C" in conflicts[0], conflicts[0])
+check("the conflict message names the check command", "Get-Process pythonw" in conflicts[0])
+check("raw 409 JSON is not logged", not any("error_code" in r for r in records), records[-2:])
+
+seen = len(records)
+time.sleep(3)
+repeats = [r for r in records[seen:] if "only one at a time" in r]
+check("the conflict is not repeated on every retry", repeats == [], repeats)
+conflict.discard("getUpdates")
 
 srv.shutdown()
 print()
