@@ -303,6 +303,35 @@ wiz.ask = lambda prompt, default="": "visible-path-token"
 check("visible mode uses the plain prompt", wiz.ask_secret("x") == "visible-path-token")
 wiz.VISIBLE_TOKEN = False
 
+# Pressing Enter must keep the level already configured, never quietly drop
+# an autonomous install back to the safe default.
+check("bypassPermissions maps to 3", wiz.current_choice("bypassPermissions", "") == "3")
+check("acceptEdits with an allowlist maps to 1", wiz.current_choice("acceptEdits", "Read Grep") == "1")
+check("acceptEdits alone maps to 2", wiz.current_choice("acceptEdits", "") == "2")
+check("an unset mode has no default", wiz.current_choice("", "") == "")
+
+seen_default = {}
+wiz.ask = lambda prompt, default="": seen_default.setdefault(prompt, default) or default
+cap = _io.StringIO()
+sys.stdout = cap
+try:
+    mode, tools = wiz.prompt_permission("bypassPermissions", "")
+finally:
+    sys.stdout = real_stdout
+check("Enter keeps bypassPermissions", mode == "bypassPermissions", (mode, tools))
+check("the prompt offers 3 as the default", seen_default.get("Choose 1, 2 or 3") == "3", seen_default)
+check("the current level is shown by number", "Currently: 3)" in cap.getvalue(), cap.getvalue())
+
+seen_default.clear()
+cap = _io.StringIO()
+sys.stdout = cap
+try:
+    mode, tools = wiz.prompt_permission("acceptEdits", "Read Grep")
+finally:
+    sys.stdout = real_stdout
+check("Enter keeps the read-only allowlist", mode == "acceptEdits" and tools, (mode, tools))
+check("a fresh install still defaults to 2", (lambda: (seen_default.clear(), wiz.prompt_permission("", ""), seen_default.get("Choose 1, 2 or 3"))[2])() == "2", seen_default)
+
 srv.shutdown()
 wiz.telegram = real_telegram
 

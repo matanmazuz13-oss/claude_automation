@@ -522,6 +522,15 @@ def prompt_work_dir(existing: str) -> str:
                 bad(f"Could not create it: {exc}")
 
 
+def current_choice(existing_mode: str, existing_tools: str) -> str:
+    """Which numbered option the saved settings correspond to, if any."""
+    if existing_mode == "bypassPermissions":
+        return "3"
+    if existing_mode == "acceptEdits":
+        return "1" if existing_tools.strip() else "2"
+    return ""
+
+
 def prompt_permission(existing_mode: str, existing_tools: str) -> tuple[str, str]:
     heading("Step 4 - How much Claude may do unattended")
     info("Nobody is at the keyboard to approve anything, so this decides what is")
@@ -534,9 +543,14 @@ def prompt_permission(existing_mode: str, existing_tools: str) -> tuple[str, str
     print("    3) Fully autonomous, including shell")
     print("       Runs anything. Point WORK_DIR at a folder you would not mind losing.")
     print()
+    # Default to whatever is already configured. Defaulting to 2 regardless
+    # meant pressing Enter silently downgraded an existing level 3 install.
+    default = current_choice(existing_mode, existing_tools) or "2"
     if existing_mode:
-        info(f"Currently: {existing_mode}" + (" + read-only allowlist" if existing_tools else ""))
-    choice = ask("Choose 1, 2 or 3", "2")
+        label = PERMISSION_CHOICES.get(default, (None, None, existing_mode))[2]
+        info(f"Currently: {default}) {label}")
+        info("Press Enter to keep it.")
+    choice = ask("Choose 1, 2 or 3", default)
     mode, tools, label = PERMISSION_CHOICES.get(choice, PERMISSION_CHOICES["2"])
     ok(label)
     if mode == "bypassPermissions":
