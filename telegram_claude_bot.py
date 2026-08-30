@@ -90,6 +90,8 @@ STATE_FILE = Path(env("STATE_FILE") or (SCRIPT_DIR / "bot_state.json"))
 LOG_FILE = env("LOG_FILE")
 
 API_BASE = f"https://api.telegram.org/bot{BOT_TOKEN}"
+FILE_API_BASE = f"https://api.telegram.org/file/bot{BOT_TOKEN}"
+DOWNLOAD_SUBDIR = "downloads"
 
 logging.basicConfig(
     level=logging.INFO,
@@ -231,6 +233,90 @@ def send_photo(chat_id: str, filename: str, content: bytes, caption: str = "") -
         return
     log.info("sendPhoto rejected the image, retrying as a document")
     send_document(chat_id, filename, content, caption)
+
+
+def safe_filename(name: str) -> str:
+    """A filename that cannot escape the folder it is meant to land in."""
+    name = os.path.basename(name.replace("\\", "/")).strip()
+    name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", name)
+    name = name.strip(". ")
+    return (name or "file")[:120]
+
+
+def unique_path(folder: Path, name: str) -> Path:
+    """A path in `folder` that does not overwrite anything already there."""
+    target = folder / name
+    if not target.exists():
+        return target
+    stem, suffix = target.stem, target.suffix
+    for index in range(1, 500):
+        candidate = folder / f"{stem} ({index}){suffix}"
+        if not candidate.exists():
+            return candidate
+    return folder / f"{stem}-{uuid.uuid4().hex[:8]}{suffix}"
+
+
+def attachment_of(message: dict) -> tuple[str, str] | None:
+    """Find a downloadable attachment. Returns (file_id, suggested_name)."""
+    if doc := message.get("document"):
+        return doc["file_id"], doc.get("file_name") or f"{doc['file_id']}.bin"
+    if photos := message.get("photo"):
+        largest = max(photos, key=lambda p: p.get("file_size") or 0)
+        return largest["file_id"], f"photo-{time.strftime('%Y%m%d-%H%M%S')}.jpg"
+    for kind, default in (
+        ("video", "video.mp4"),
+        ("audio", "audio.mp3"),
+        ("voice", "voice.ogg"),
+        ("video_note", "video-note.mp4"),
+        ("animation", "animation.mp4"),
+    ):
+        if item := message.get(kind):
+            name = item.get("file_name") or f"{time.strftime('%Y%m%d-%H%M%S')}-{default}"
+            return item["file_id"], name
+    return None
+
+
+def download_attachment(chat_id: str, message: dict) -> Path | None:
+    """Save a file sent in the chat into the working directory."""
+    found = attachment_of(message)
+    if not found:
+        return None
+    file_id, suggested = found
+
+    info = api_call("getFile", {"file_id": file_id})
+    if not isinstance(info, dict) or not info.get("file_path"):
+        send_message(
+            chat_id,
+            "Telegram would not hand over that file. Files above 20MB cannot be "
+            "downloaded by a bot - put it somewhere I can fetch with a link instead.",
+        )
+        return None
+
+    entry = state.get(chat_id)
+    folder = Path(entry.get("work_dir") or DEFAULT_WORK_DIR) / DOWNLOAD_SUBDIR
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        send_message(chat_id, f"Could not create {folder}: {exc}")
+        return None
+
+    # Prefer the name Telegram kept; fall back to the extension of its own path.
+    name = safe_filename(suggested)
+    if "." not in name:
+        name += Path(str(info["file_path"])).suffix
+    target = unique_path(folder, name)
+
+    url = f"{FILE_API_BASE}/{info['file_path']}"
+    try:
+        with urllib.request.urlopen(url, timeout=300) as response, target.open("wb") as out:
+            shutil.copyfileobj(response, out)
+    except (urllib.error.URLError, OSError) as exc:
+        log.warning("[%s] download failed: %s", chat_id, exc)
+        send_message(chat_id, f"The download failed: {exc}")
+        return None
+
+    log.info("[%s] saved %s (%s bytes)", chat_id, target, target.stat().st_size)
+    return target
 
 
 def send_long(chat_id: str, text: str, filename_hint: str = "claude-output") -> None:
@@ -660,6 +746,9 @@ Setup:
 /pwd - show the current working directory
 /cd <path> - change the working directory
 
+Send me a file and I save it into the working directory. Add a caption to say
+what to do with it - upload it somewhere, rename it, convert it.
+
 Anything that is not a command is sent straight to Claude Code."""
 
 
@@ -776,8 +865,9 @@ def do_open(chat_id: str, target: str) -> None:
     send_message(chat_id, message)
     if okay:
         # Proof it actually landed on the screen, which is the whole point of
-        # opening something on a machine nobody is sitting at.
-        time.sleep(3)
+        # opening something on a machine nobody is sitting at. open_target
+        # already waited for the window before focusing it.
+        time.sleep(1.5)
         image, _ = sysmon.screenshot()
         if image:
             send_photo(chat_id, "screen.png", image, caption=time.strftime("%H:%M:%S"))
@@ -810,8 +900,26 @@ def handle_message(message: dict) -> None:
         return
 
     text = (message.get("text") or message.get("caption") or "").strip()
+
+    # A file sent in the chat lands in the working directory, so the next
+    # instruction can just refer to it.
+    saved = None
+    if attachment_of(message):
+        send_chat_action(chat_id, "typing")
+        saved = download_attachment(chat_id, message)
+        if saved is None:
+            return
+        send_message(chat_id, f"Saved:\n{saved}")
+        if not text:
+            send_message(
+                chat_id,
+                "Tell me what to do with it - for example: upload it to the site, "
+                "rename it, or convert it.",
+            )
+            return
+
     if not text:
-        send_message(chat_id, "Send me text - I can only act on text instructions.")
+        send_message(chat_id, "Send me text, or a file with a caption saying what to do.")
         return
 
     if handle_command(chat_id, text):
@@ -825,6 +933,10 @@ def handle_message(message: dict) -> None:
         if len(meaningful_words(leftover)) < 3:
             return
         text = leftover
+
+    if saved is not None:
+        # Name the file explicitly; the caption alone rarely says where it went.
+        text = f"{text}\n\nThe file I just sent is at: {saved}"
 
     worker = worker_for(chat_id)
     worker.queue.put(Job(chat_id, text))

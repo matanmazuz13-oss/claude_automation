@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 import os
 import platform
+import re
 import shutil
 import socket
 import subprocess
@@ -439,6 +440,84 @@ def process_list(limit: int = 12) -> str:
 # --------------------------------------------------------------------------
 
 
+# A bare word like "spotify" or "notepad" is an application, not a URL. Kept
+# to a plain token so it can never be anything but a program name.
+APP_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 ._+-]{0,60}$")
+
+# Opening something is no use if it lands behind everything else, so the new
+# window is pulled to the front. AppActivate is used rather than
+# SetForegroundWindow because Windows lets it through the foreground lock.
+FOCUS_SCRIPT = r"""
+$pat = '{hint}'
+$candidates = Get-Process -ErrorAction SilentlyContinue |
+    Where-Object { $_.MainWindowHandle -ne 0 }
+$proc = $candidates |
+    Where-Object { $_.ProcessName -like "*$pat*" -or $_.MainWindowTitle -like "*$pat*" } |
+    Sort-Object StartTime -Descending -ErrorAction SilentlyContinue |
+    Select-Object -First 1
+if (-not $proc) {
+    $proc = $candidates |
+        Sort-Object StartTime -Descending -ErrorAction SilentlyContinue |
+        Select-Object -First 1
+}
+if ($proc) {
+    $shell = New-Object -ComObject WScript.Shell
+    $null = $shell.AppActivate($proc.Id)
+    Write-Output $proc.ProcessName
+}
+"""
+
+
+def focus_hint(target: str) -> str:
+    """A word likely to appear in the window title or process name."""
+    parsed = urllib.parse.urlsplit(target)
+    if parsed.scheme in ("http", "https") and parsed.hostname:
+        parts = [p for p in parsed.hostname.split(".") if p not in ("www", "com", "org", "net", "co", "il")]
+        return parts[0] if parts else parsed.hostname
+    return Path(target).stem or target
+
+
+def focus_window(hint: str) -> str:
+    """Bring a matching window to the front. Returns the process name, or ""."""
+    if not IS_WINDOWS:
+        return ""
+    safe_hint = re.sub(r"[^A-Za-z0-9 ._-]", "", hint)[:40]
+    code, out, _ = _powershell(FOCUS_SCRIPT.replace("{hint}", safe_hint), timeout=25)
+    return out.strip().splitlines()[-1] if code == 0 and out.strip() else ""
+
+
+def launch_app(name: str) -> tuple[bool, str]:
+    """Start an installed application by name."""
+    if not APP_NAME_RE.match(name):
+        return False, f"Not a URL, a file, or an application name:\n{name}"
+    if IS_WINDOWS:
+        # The name travels as its own argv entry, never spliced into the
+        # command string, so it cannot turn into a second command.
+        code, _, err = _run(
+            [
+                "powershell", "-NoProfile", "-NonInteractive",
+                "-ExecutionPolicy", "Bypass",
+                "-Command", "Start-Process -FilePath $args[0] -ErrorAction Stop",
+                name,
+            ],
+            timeout=25,
+        )
+    elif IS_MAC:
+        code, _, err = _run(["open", "-a", name], timeout=25)
+    else:
+        if not shutil.which(name):
+            return False, f"No such application: {name}"
+        subprocess.Popen([name], **_no_window_kwargs())
+        code, err = 0, ""
+    if code != 0:
+        return False, (
+            f"Could not start '{name}'.\n"
+            "Check the spelling, or send the full path to its .exe instead.\n"
+            f"{err[:200]}"
+        )
+    return True, ""
+
+
 def open_target(target: str) -> tuple[bool, str]:
     """Open a URL or a local file with whatever the OS uses by default.
 
@@ -470,7 +549,14 @@ def open_target(target: str) -> tuple[bool, str]:
         elif "." in target and " " not in target:
             opened = "https://" + target   # a bare domain like github.com
         else:
-            return False, f"Not a URL, and no such file:\n{target}"
+            started, problem = launch_app(target)
+            if not started:
+                return False, problem
+            focused = focus_window(target)
+            return True, (
+                f"Opened {target} on {socket.gethostname()}"
+                + (f" and brought {focused} to the front." if focused else ".")
+            )
 
     try:
         if IS_WINDOWS:
@@ -484,8 +570,13 @@ def open_target(target: str) -> tuple[bool, str]:
     except OSError as exc:
         return False, f"Could not open it: {exc}"
 
+    # Give the window a moment to exist before reaching for it.
+    time.sleep(2)
+    focused = focus_window(focus_hint(target))
+
+    front = f"\n\n{focused} is in front now." if focused else ""
     return True, (
-        f"Opened on {socket.gethostname()}:\n{opened}\n\n"
-        "It is on the screen there now. If the screen is locked it is waiting "
-        "behind the lock screen - /screenshot will show you."
+        f"Opened on {socket.gethostname()}:\n{opened}{front}\n\n"
+        "If the screen is locked it is waiting behind the lock screen - "
+        "/screenshot will show you."
     )

@@ -170,8 +170,13 @@ for bad_target in ("javascript:alert(1)", "file:///etc/passwd", "ftp://x.example
     check(f"{bad_target.split(':')[0]}: is refused", not okay and "Refusing" in msg, msg)
 check("refused schemes launch nothing", len(launched) == before, launched[before:])
 
+# A multi-word string is now a plausible application name ("Visual Studio
+# Code"), so it is tried as one and refused when nothing by that name exists.
+real_which = sysmon.shutil.which
+sysmon.shutil.which = lambda name: None
 okay, msg = sysmon.open_target("not a real thing at all")
-check("nonsense is refused", not okay and "no such file" in msg, msg)
+check("nonsense is refused as an app", not okay and "No such application" in msg, msg)
+sysmon.shutil.which = real_which
 
 target = SCRATCH_FILE = pathlib.Path(__file__).resolve()
 okay, msg = sysmon.open_target(str(target))
@@ -182,6 +187,35 @@ check("the reply names the machine", sysmon.socket.gethostname() in msg, msg)
 before = len(launched)
 okay, msg = sysmon.open_target("https://example.com/?x=1;whoami")
 check("no shell interpretation", okay and launched[-1].endswith(";whoami"), launched[-1:])
+
+# --- focus and app launching --------------------------------------------------
+
+check("focus_hint strips www and tld", sysmon.focus_hint("https://www.github.com") == "github", sysmon.focus_hint("https://www.github.com"))
+check("focus_hint handles a bare host", sysmon.focus_hint("https://open.spotify.com") == "open", sysmon.focus_hint("https://open.spotify.com"))
+check("focus_hint uses a file stem", sysmon.focus_hint("/a/b/report.pdf") == "report", sysmon.focus_hint("/a/b/report.pdf"))
+check("focus_window is a no-op off Windows", sysmon.focus_window("anything") == "")
+
+check("an app name is accepted", bool(sysmon.APP_NAME_RE.match("spotify")))
+check("an app name with spaces is accepted", bool(sysmon.APP_NAME_RE.match("Visual Studio Code")))
+for hostile in ("spotify; calc", "a && b", "$(whoami)", "a|b", "'x'", "", "../evil"):
+    check(f"rejects app name {hostile!r}", not sysmon.APP_NAME_RE.match(hostile))
+
+launched.clear()
+sysmon.shutil.which = lambda name: "/usr/bin/" + name
+okay, msg = sysmon.launch_app("gedit")
+check("a known app launches", okay and launched[-1] == "gedit", (okay, launched[-1:]))
+
+okay, msg = sysmon.launch_app("bad; name")
+check("a hostile app name is refused", not okay and "Not a URL" in msg, msg)
+
+sysmon.shutil.which = lambda name: None
+okay, msg = sysmon.launch_app("nosuchapp")
+check("a missing app is reported", not okay and "No such application" in msg, msg)
+
+before = len(launched)
+okay, msg = sysmon.open_target("spotify")
+check("a bare app name routes to launch_app", not okay and "No such application" in msg, msg)
+check("a refused app launches nothing", len(launched) == before, launched[before:])
 
 print()
 if failures:

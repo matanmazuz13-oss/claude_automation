@@ -136,6 +136,17 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 pending.clear()
             if not result:
                 time.sleep(0.2)
+        elif method == "getFile":
+            wanted = payload.get("file_id", "")
+            if wanted == "too-big":
+                body = json.dumps({"ok": False, "description": "file is too big"}).encode()
+                self.send_response(400)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            result = {"file_id": wanted, "file_path": f"documents/{wanted}.dat"}
         elif method in ("sendMessage", "editMessageText"):
             msg_seq[0] += 1
             result = {"message_id": msg_seq[0]}
@@ -145,6 +156,18 @@ class Handler(http.server.BaseHTTPRequestHandler):
         body = json.dumps({"ok": True, "result": result}).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+
+    def do_GET(self):
+        # Telegram serves file downloads from /file/bot<token>/<file_path>.
+        with lock:
+            sent.append(("GET", {"path": self.path}))
+        body = b"FILE-CONTENTS-" + self.path.rsplit("/", 1)[-1].encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/octet-stream")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
@@ -176,6 +199,7 @@ sys.path.insert(0, str(REPO))
 bot = importlib.import_module("telegram_claude_bot")
 bot.API_BASE = f"http://127.0.0.1:{srv.server_address[1]}/bottest-token"
 bot.PROGRESS_INTERVAL = 0.05  # force progress edits to fire during the test
+bot.FILE_API_BASE = f"http://127.0.0.1:{srv.server_address[1]}/file/bottest-token"
 
 failures: list[str] = []
 
@@ -198,6 +222,16 @@ def push(chat_id: int, text: str) -> None:
                 "message": {"message_id": uid[0], "chat": {"id": chat_id}, "text": text},
             }
         )
+
+
+def push_file(chat_id: int, attachment: dict, caption: str = "") -> None:
+    uid[0] += 1
+    message = {"message_id": uid[0], "chat": {"id": chat_id}}
+    message.update(attachment)
+    if caption:
+        message["caption"] = caption
+    with lock:
+        pending.append({"update_id": uid[0], "message": message})
 
 
 def wait_for(pred, timeout: float = 25) -> list[tuple[str, dict]]:
@@ -397,6 +431,67 @@ mark = len(sent)
 push(999, "/screenshot")
 snap = wait_for(lambda s: any("private" in t for t in texts(s[mark:])), timeout=15)
 check("unauthorized chat cannot screenshot", not any(m == "sendPhoto" for m, _ in snap[mark:]))
+
+# --------------------------------------------------------------------------
+# Files sent in the chat
+# --------------------------------------------------------------------------
+
+check("safe_filename strips directories", bot.safe_filename("a/b/c.txt") == "c.txt")
+check("safe_filename blocks traversal", bot.safe_filename("../../etc/passwd") == "passwd")
+check("safe_filename blocks windows traversal", bot.safe_filename(r"..\..\win.ini") == "win.ini")
+check("safe_filename replaces illegal characters", bot.safe_filename('a<b>:c"d|e?f*g.txt') == "a_b__c_d_e_f_g.txt", bot.safe_filename('a<b>:c"d|e?f*g.txt'))
+check("safe_filename never returns empty", bot.safe_filename("...") == "file", bot.safe_filename("..."))
+check("safe_filename caps the length", len(bot.safe_filename("x" * 400)) == 120)
+
+folder = TMP / "unique"
+folder.mkdir()
+first = bot.unique_path(folder, "report.pdf")
+first.write_text("one")
+second = bot.unique_path(folder, "report.pdf")
+check("unique_path avoids overwriting", second.name == "report (1).pdf", second.name)
+check("unique_path keeps the extension", second.suffix == ".pdf")
+
+check("attachment_of finds a document",
+      bot.attachment_of({"document": {"file_id": "d1", "file_name": "a.txt"}}) == ("d1", "a.txt"))
+check("attachment_of picks the largest photo",
+      bot.attachment_of({"photo": [{"file_id": "s", "file_size": 10}, {"file_id": "l", "file_size": 99}]})[0] == "l")
+check("attachment_of ignores plain text", bot.attachment_of({"text": "hello"}) is None)
+
+downloads = WORK / "sub" / "downloads"
+ARGV_LOG.write_text("")
+mark = len(sent)
+push_file(555, {"document": {"file_id": "abc123", "file_name": "report.pdf"}})
+snap = wait_for(lambda s: any("Saved:" in t for t in texts(s[mark:])), timeout=30)
+check("a sent file is saved", any("Saved:" in t for t in texts(snap[mark:])), texts(snap[mark:]))
+saved = downloads / "report.pdf"
+check("the file lands in downloads/", saved.is_file(), list(downloads.glob("*")) if downloads.exists() else "no folder")
+check("the file has the real content", saved.read_bytes().startswith(b"FILE-CONTENTS-"), saved.read_bytes()[:30])
+check("a bare file asks what to do", any("Tell me what to do" in t for t in texts(snap[mark:])))
+check("a bare file costs no Claude call", argv_lines() == [], argv_lines())
+
+# A filename that tries to escape must stay inside the folder.
+mark = len(sent)
+push_file(555, {"document": {"file_id": "evil", "file_name": "../../escaped.txt"}})
+wait_for(lambda s: any("Saved:" in t for t in texts(s[mark:])), timeout=30)
+check("a traversal filename stays in the folder", (downloads / "escaped.txt").is_file(),
+      list(downloads.glob("*")))
+check("nothing escaped upwards", not (WORK / "escaped.txt").exists() and not (WORK.parent / "escaped.txt").exists())
+
+# With a caption, the file is saved AND the caption runs as a task naming it.
+ARGV_LOG.write_text("")
+mark = len(sent)
+push_file(555, {"document": {"file_id": "cap1", "file_name": "logo.png"}}, caption="upload this to the site")
+wait_for(lambda s: argv_lines() != [], timeout=30)
+prompt = argv_lines()[-1][argv_lines()[-1].index("-p") + 1]
+check("a captioned file runs the caption", "upload this to the site" in prompt, prompt)
+check("the prompt names the saved path", "logo.png" in prompt, prompt)
+check("the captioned file was saved too", (downloads / "logo.png").is_file())
+
+# A file Telegram refuses to hand over must say why, not fail silently.
+mark = len(sent)
+push_file(555, {"document": {"file_id": "too-big", "file_name": "huge.zip"}})
+snap = wait_for(lambda s: any("20MB" in t for t in texts(s[mark:])), timeout=30)
+check("an oversized file is explained", any("20MB" in t for t in texts(snap[mark:])), texts(snap[mark:]))
 
 # Asking for a screenshot in words must return an image, not a Claude task.
 cases_shot_only = [
