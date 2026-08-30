@@ -28,13 +28,25 @@ Claude Code על המחשב, בתיקייה שבחרת, והתשובה חוזר�
 
 ### שלב 2: מורידים את הפרויקט למחשב
 
+macOS / Linux:
+
 ```bash
 git clone https://github.com/matanmazuz13-oss/claude_automation.git
 cd claude_automation
 cp .env.example .env
 ```
 
-(בווינדוס: `copy .env.example .env`)
+Windows (PowerShell):
+
+```powershell
+git clone https://github.com/matanmazuz13-oss/claude_automation.git
+cd claude_automation
+Copy-Item .env.example .env
+notepad .env
+```
+
+בווינדוס הפקודה היא `python` (לא `python3`), ואם היא פותחת לך את חנות מיקרוסופט —
+כבה את ה־alias ב־Settings → Apps → Advanced app settings → App execution aliases.
 
 דרישות: **Python 3.9+** ו־**Claude Code CLI** מותקן ומחובר לחשבון.
 אין שום ספרייה להתקין — הבוט משתמש רק בספריית התקן של פייתון.
@@ -106,8 +118,8 @@ ALLOWED_CHAT_IDS=987654321
    (בווינדוס: Power & battery → Sleep = Never; במאק: Prevent automatic sleeping;
    בלינוקס: `sudo systemctl mask sleep.target suspend.target`).
 2. **ה־PATH של שירות רקע שונה מזה של הטרמינל.** אם הבוט עולה אבל כותב
-   `Could not run 'claude'` — הרץ `which claude` (או `where claude` בווינדוס)
-   ושים את הנתיב המלא ב־`.env` תחת `CLAUDE_BIN`.
+   `Could not run 'claude'` — הרץ `which claude` (או `Get-Command claude`
+   ב־PowerShell) ושים את הנתיב המלא ב־`.env` תחת `CLAUDE_BIN`.
 
 ---
 
@@ -168,10 +180,13 @@ ALLOWED_CHAT_IDS=987654321
 בלי אינטרנט ובלי חשבון:
 
 ```bash
-python3 tests/test_bot.py
+python3 tests/test_bot.py         # לוגיקת הבוט מקצה לקצה
+python3 tests/test_claude_bin.py  # איתור ה-claude CLI
 ```
 
-אם היא עוברת, הלוגיקה של הבוט עובדת, וכל תקלה שנשארה היא בטוקן, ב־PATH או בהרשאות.
+(בווינדוס: `python` במקום `python3`.)
+
+אם הן עוברות, הלוגיקה של הבוט עובדת, וכל תקלה שנשארה היא בטוקן, ב־PATH או בהרשאות.
 
 ---
 

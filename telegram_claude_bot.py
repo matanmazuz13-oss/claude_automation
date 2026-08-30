@@ -20,6 +20,7 @@ import mimetypes
 import os
 import queue
 import re
+import shutil
 import signal
 import subprocess
 import sys
@@ -70,7 +71,13 @@ ALLOWED_CHAT_IDS = {
     part.strip() for part in env("ALLOWED_CHAT_IDS").split(",") if part.strip()
 }
 DEFAULT_WORK_DIR = env("WORK_DIR") or str(Path.home())
+
+# Resolve the CLI to a full path up front. On Windows `claude` is installed as
+# claude.cmd, and CreateProcess only ever appends .exe when searching PATH, so a
+# bare name would fail there even with a perfectly good install. shutil.which
+# honours PATHEXT and is a no-op for a path that is already absolute.
 CLAUDE_BIN = env("CLAUDE_BIN") or "claude"
+CLAUDE_BIN = shutil.which(CLAUDE_BIN) or CLAUDE_BIN
 PERMISSION_MODE = env("PERMISSION_MODE") or "acceptEdits"
 MODEL = env("MODEL")
 ALLOWED_TOOLS = env("ALLOWED_TOOLS")
@@ -377,9 +384,13 @@ def run_once(
     try:
         job.process = subprocess.Popen(cmd, **popen_kwargs)
     except FileNotFoundError:
+        locate = "Get-Command claude" if IS_WINDOWS else "which claude"
         out.stderr = (
-            f"Could not run '{CLAUDE_BIN}'. Set CLAUDE_BIN in .env to the full path "
-            "of the claude executable."
+            f"Could not run '{CLAUDE_BIN}'.\n"
+            f"Run `{locate}` in a normal terminal and put the full path it prints "
+            "into CLAUDE_BIN in .env, then restart the bot.\n"
+            "(Background services get a much smaller PATH than your terminal, so "
+            "this is expected the first time.)"
         )
         return out
     except OSError as exc:
@@ -698,6 +709,15 @@ def main() -> None:
     log.info("Connected as @%s", me.get("username"))
     log.info("Authorized chats: %s", ", ".join(sorted(ALLOWED_CHAT_IDS)))
     log.info("Work dir: %s | permission mode: %s", DEFAULT_WORK_DIR, PERMISSION_MODE)
+    log.info("Claude CLI: %s", CLAUDE_BIN)
+    if not Path(CLAUDE_BIN).is_file():
+        locate = "Get-Command claude" if IS_WINDOWS else "which claude"
+        log.warning(
+            "'%s' was not found on PATH. Tasks will fail until you set CLAUDE_BIN "
+            "in .env to the full path from `%s`.",
+            CLAUDE_BIN,
+            locate,
+        )
 
     offset = None
     backoff = 1
