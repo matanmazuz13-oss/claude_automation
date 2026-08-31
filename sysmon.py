@@ -1294,9 +1294,18 @@ def wake_sources() -> str:
     code, out, _ = _run(["powercfg", "/devicequery", "wake_armed"], timeout=20)
     devices = out.strip() if code == 0 else ""
     if devices and "none" not in devices.lower():
-        parts.append(
-            "Hardware allowed to wake it:\n" + devices
-            + "\n\nA mouse or keyboard here means a nudge of the desk wakes it too."
-        )
+        note = ""
+        # Only worth saying when something on the desk is actually listed -
+        # a network card is there because Wake-on-LAN was turned on, and
+        # blaming the mouse for that only sends people looking in the wrong
+        # place.
+        if re.search(r"keyboard|mouse|touchpad|hid ", devices, re.I):
+            note = "\n\nA mouse or keyboard here means a nudge of the desk wakes it too."
+        elif re.search(r"ethernet|network|wi-?fi|wireless|gbe", devices, re.I):
+            note = (
+                "\n\nThe network card is on this list because Wake-on-LAN is enabled. "
+                "It answers a wake packet, and on some cards other traffic too."
+            )
+        parts.append("Hardware allowed to wake it:\n" + devices + note)
 
     return "\n\n".join(parts)

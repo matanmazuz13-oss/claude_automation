@@ -590,6 +590,17 @@ check("naming the task responsible", "ClaudeBotWakeCheck" in report, report)
 check("it lists the timers still set", "WakeAtEight" in report, report)
 check("and the hardware that may wake it", "HID Keyboard Device" in report, report)
 check("with a word on what that means", "nudge of the desk" in report, report)
+
+# A network card is on that list because Wake-on-LAN was turned on. Blaming a
+# mouse that is not listed only sends you looking in the wrong place.
+sysmon._run = lambda cmd, timeout=15: (
+    (0, "Realtek PCIe GbE Family Controller", "") if "wake_armed" in cmd
+    else (0, "", "")
+)
+report = sysmon.wake_sources()
+check("a network card is not blamed on the desk", "nudge of the desk" not in report, report)
+check("it is explained as Wake-on-LAN", "Wake-on-LAN is enabled" in report, report)
+sysmon._run = _fake_powercfg
 check("it asks powercfg three ways",
       [c[1] for c in asked if c[0] == "powercfg"] == ["/lastwake", "/waketimers", "/devicequery"],
       asked)
