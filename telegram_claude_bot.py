@@ -784,6 +784,8 @@ Setup:
 /pwd - show the current working directory
 /version - which copy of the code is running, and from where
 /menu - choose which commands show up when you type /
+/update - pull the newest code and restart, from here
+/restart - restart me without pulling anything
 /cd <path> - change the working directory
 
 Send me a file and I save it into the working directory. Add a caption to say
@@ -840,7 +842,7 @@ KNOWN_COMMANDS = (
     "previous", "back", "vol", "volume", "lock", "awake", "stayawake",
     "sleep", "wake", "cycle", "shots", "watch", "watches", "watching",
     "unwatch", "clip", "clipboard", "ls", "dir", "files", "get",
-    "version", "ver", "schedule", "menu",
+    "version", "ver", "schedule", "menu", "update", "restart",
 )
 
 
@@ -933,6 +935,10 @@ def handle_command(chat_id: str, text: str) -> bool:
         do_shots(chat_id, arg)
     elif cmd == "menu":
         spawn(lambda: do_menu(chat_id, arg))
+    elif cmd == "update":
+        spawn(lambda: do_update(chat_id))
+    elif cmd == "restart":
+        spawn(lambda: do_restart(chat_id))
     elif cmd in ("version", "ver"):
         spawn(lambda: send_message(chat_id, version_report()))
     elif cmd == "watch":
@@ -1317,6 +1323,100 @@ def do_menu(chat_id: str, arg: str) -> None:
         + "  ".join("/" + n for n in chosen)
         + "\n\nClose and reopen the chat if the / list still looks old.",
     )
+
+
+# --------------------------------------------------------------------------
+# Updating and restarting from the chat
+# --------------------------------------------------------------------------
+
+# Pulling and restarting meant walking to the machine, which is the one thing
+# this bot exists to avoid - and a restart that was skipped is why an update
+# kept looking like it had not landed.
+
+
+def git(*args: str, timeout: int = 120) -> tuple[int, str]:
+    code, out, err = sysmon._run(
+        ["git", "-C", str(BOT_FILE.parent), *args], timeout=timeout
+    )
+    return code, (out or err).strip()
+
+
+def code_compiles() -> tuple[bool, str]:
+    """Would the code on disk survive a restart?
+
+    Restarting into a file that will not parse leaves nothing running and no
+    way to fix it from here, so this is checked before anything is restarted.
+    """
+    import py_compile
+
+    for name in ("telegram_claude_bot.py", "sysmon.py", "bot_commands.py"):
+        path = BOT_FILE.parent / name
+        if not path.is_file():
+            continue
+        try:
+            py_compile.compile(str(path), doraise=True)
+        except py_compile.PyCompileError as exc:
+            return False, str(exc)
+        except OSError as exc:
+            return False, f"{name}: {exc}"
+    return True, ""
+
+
+def restart_now() -> None:
+    """Replace this process with a fresh one running the code on disk."""
+    # The new process claims the lock, so this one has to let go of it first.
+    release_lock()
+    log.info("restarting into %s", BOT_FILE)
+    os.execv(sys.executable, [sys.executable, str(BOT_FILE)])
+
+
+def do_restart(chat_id: str) -> None:
+    okay, problem = code_compiles()
+    if not okay:
+        send_message(
+            chat_id,
+            "Not restarting - the code on disk would not start:\n\n"
+            f"{problem[:1500]}\n\n"
+            "I am still running the old version, so you have not lost anything.",
+        )
+        return
+    send_message(chat_id, "Restarting. Give me a few seconds, then send /version.")
+    restart_now()
+
+
+def do_update(chat_id: str) -> None:
+    send_chat_action(chat_id, "typing")
+    before = running_commit()
+
+    code, out = git("pull", "--ff-only")
+    if code != 0:
+        send_message(
+            chat_id,
+            f"git pull failed:\n{out[:1500]}\n\nNothing changed - I am still running "
+            f"{before}.",
+        )
+        return
+
+    if "Already up to date" in out or "Already up-to-date" in out:
+        send_message(chat_id, f"Already on the newest version:\n{before}")
+        return
+
+    okay, problem = code_compiles()
+    if not okay:
+        send_message(
+            chat_id,
+            "Pulled, but the new code will not start:\n\n"
+            f"{problem[:1000]}\n\n"
+            "I am staying on the version already running, so you can still reach me. "
+            "This needs fixing at the machine.",
+        )
+        return
+
+    send_message(
+        chat_id,
+        f"Pulled:\n{running_commit()}\n\nRestarting - send /version in a few seconds.",
+    )
+    restart_now()
 
 
 def handle_message(message: dict) -> None:

@@ -511,6 +511,87 @@ check("an unusable lock path never blocks startup", survived)
 bot.LOCK_PATH = real_lock_path
 
 
+
+# --- /update and /restart: no more walking to the machine --------------------
+
+real_execv = bot.os.execv
+execs: list[list[str]] = []
+bot.os.execv = lambda path, argv: execs.append(argv)
+
+real_git = bot.git
+real_compiles = bot.code_compiles
+git_calls: list[tuple] = []
+
+restart_lock_before = bot.LOCK_PATH
+bot.LOCK_PATH = pathlib.Path(TMP) / "restart.lock"
+bot.LOCK_PATH.write_text(f"{os.getpid()}\n")
+
+# Restarting into code that will not parse leaves nothing running and no way
+# to fix it from the chat, so it has to be checked first.
+bot.code_compiles = lambda: (False, "SyntaxError: invalid syntax (line 12)")
+mark = len(sent)
+push(555, "/restart")
+snap = wait_for(lambda s: any("Not restarting" in t for t in texts(s[mark:])), timeout=20)
+check("broken code is never restarted into", execs == [], execs)
+check("the error is passed on", any("SyntaxError" in t for t in texts(snap[mark:])))
+check("and it says nothing was lost",
+      any("still running the old version" in t for t in texts(snap[mark:])))
+check("the lock is kept when we do not restart", bot.read_lock() == os.getpid())
+
+bot.code_compiles = lambda: (True, "")
+mark = len(sent)
+push(555, "/restart")
+snap = wait_for(lambda s: any("Restarting" in t for t in texts(s[mark:])), timeout=20)
+check("a good restart execs", len(execs) == 1, execs)
+check("into the bot file", str(bot.BOT_FILE) in execs[0], execs[0])
+check("with the running interpreter", execs[0][0] == sys.executable, execs[0])
+check("and lets go of the lock first, so the new one can take it",
+      not bot.LOCK_PATH.exists(), bot.LOCK_PATH.exists())
+
+# /update: pull, check, then restart.
+execs.clear()
+bot.LOCK_PATH.write_text(f"{os.getpid()}\n")
+bot.git = lambda *a, timeout=120: (git_calls.append(a), (1, "fatal: not a git repository"))[1]
+mark = len(sent)
+push(555, "/update")
+snap = wait_for(lambda s: any("git pull failed" in t for t in texts(s[mark:])), timeout=20)
+check("a failed pull never restarts", execs == [], execs)
+check("and says what git said", any("not a git repository" in t for t in texts(snap[mark:])))
+check("it pulls fast-forward only", git_calls and git_calls[-1] == ("pull", "--ff-only"),
+      git_calls)
+
+bot.git = lambda *a, timeout=120: (0, "Already up to date.")
+mark = len(sent)
+push(555, "/update")
+snap = wait_for(lambda s: any("Already on the newest" in t for t in texts(s[mark:])), timeout=20)
+check("nothing new means no restart", execs == [], execs)
+
+bot.git = lambda *a, timeout=120: (0, "Updating 0f665c3..9658cd0\nFast-forward")
+bot.code_compiles = lambda: (False, "IndentationError: unexpected indent")
+mark = len(sent)
+push(555, "/update")
+snap = wait_for(lambda s: any("will not start" in t for t in texts(s[mark:])), timeout=20)
+check("code pulled but broken does not restart", execs == [], execs)
+check("and says you can still reach it",
+      any("still reach me" in t for t in texts(snap[mark:])), texts(snap[mark:]))
+
+bot.code_compiles = lambda: (True, "")
+mark = len(sent)
+push(555, "/update")
+snap = wait_for(lambda s: any("Restarting" in t for t in texts(s[mark:])), timeout=20)
+check("a good update restarts", len(execs) == 1, execs)
+check("it names the commit it landed on",
+      any("Pulled:" in t for t in texts(snap[mark:])), texts(snap[mark:]))
+
+# The real compile check must pass against the code in this repo.
+bot.code_compiles = real_compiles
+okay, problem = bot.code_compiles()
+check("the code in this repo compiles", okay, problem)
+
+bot.git = real_git
+bot.os.execv = real_execv
+bot.LOCK_PATH = restart_lock_before
+
 # --- the / menu: in step with the code, and yours to choose ------------------
 
 # Telegram keeps the menu on its own servers, so a command added to the code

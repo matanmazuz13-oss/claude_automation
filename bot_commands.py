@@ -42,6 +42,8 @@ CATALOGUE: tuple[tuple[str, str], ...] = (
     ("id", "Show this chat's id"),
     ("version", "Which copy of the code is running"),
     ("menu", "Choose which commands appear in this menu"),
+    ("update", "Pull the newest code and restart"),
+    ("restart", "Restart the bot"),
     ("help", "List the commands"),
 )
 
@@ -53,7 +55,8 @@ DESCRIPTIONS: dict[str, str] = dict(CATALOGUE)
 # nobody reads. This is what a new chat gets before it picks its own.
 DEFAULT_MENU: tuple[str, ...] = (
     "screenshot", "sys", "open", "apps", "cycle", "schedule", "shots",
-    "awake", "sleep", "watch", "get", "status", "stop", "new", "menu", "help",
+    "awake", "sleep", "watch", "get", "status", "stop", "new", "menu",
+    "update", "help",
 )
 
 
