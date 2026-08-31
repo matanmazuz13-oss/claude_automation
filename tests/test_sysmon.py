@@ -297,6 +297,39 @@ check("a missing inhibitor is reported", not okay and "not available" in msg, ms
 check("a failed hold leaves the state clear", sysmon.awake_state() is False)
 sysmon.subprocess.Popen = real_popen
 
+# --- sleeping, never shutting down -------------------------------------------
+
+started: list[list[str]] = []
+real_popen2 = sysmon.subprocess.Popen
+sysmon.subprocess.Popen = lambda cmd, *a, **k: (started.append(cmd), _Held())[1]
+real_is_win = sysmon.IS_WINDOWS
+real_hibernation = sysmon.hibernation_enabled
+sysmon.IS_WINDOWS = True
+sysmon.hibernation_enabled = lambda: False
+
+okay, msg = sysmon.sleep_now()
+check("sleep is requested", okay, msg)
+check("it asks for Suspend, not hibernate", any("'Suspend'" in " ".join(c) for c in started), started)
+check("it never shuts down", not any("shutdown" in " ".join(c).lower() for c in started), started)
+check("it warns you will lose contact", "cannot answer" in msg, msg)
+check("no hibernate note when hibernation is off", "hibernation is enabled" not in msg, msg)
+
+# SetSuspendState only returns when the machine wakes, so waiting on it would
+# hang until morning. The stub has no wait(), so getting here proves we did not.
+check("sleep does not wait for the machine to wake", okay and not hasattr(_Held(), "wait"))
+
+sysmon.hibernation_enabled = lambda: True
+okay, msg = sysmon.sleep_now()
+check("a hibernate-enabled machine is flagged", "hibernation is enabled" in msg, msg)
+check("the flag explains the Wake-on-LAN cost", "Wake-on-LAN" in msg, msg)
+check("the flag gives the fix", "powercfg /hibernate off" in msg, msg)
+
+sysmon.IS_WINDOWS = real_is_win
+sysmon.subprocess.Popen = real_popen2
+sysmon.hibernation_enabled = real_hibernation
+
+check("hibernation_enabled is Windows-only", sysmon.hibernation_enabled() is None)
+
 print()
 if failures:
     print(f"{len(failures)} check(s) FAILED: {failures}")

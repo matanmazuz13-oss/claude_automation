@@ -933,12 +933,55 @@ def process_running(name: str) -> bool | None:
     return code == 0
 
 
+def hibernation_enabled() -> bool | None:
+    """Is hibernate among the states this machine offers? None if unknown."""
+    if not IS_WINDOWS:
+        return None
+    code, out, _ = _run(["powercfg", "/a"])
+    if code != 0 or not out:
+        return None
+    # `powercfg /a` lists what is available first, then what is not, so only
+    # the text before the "not available" heading counts as offered.
+    available = out.split("The following sleep states are not available")[0]
+    return "hibernate" in available.lower()
+
+
 def sleep_now() -> tuple[bool, str]:
-    """Put the machine to sleep immediately."""
+    """Put the machine to sleep immediately. Never shuts down."""
     if IS_WINDOWS:
-        # 0 = sleep rather than hibernate, and do not force apps to close.
-        code, _, err = _run(["rundll32.exe", "powrprof.dll,SetSuspendState", "0,1,0"])
-    elif IS_MAC:
+        # SetSuspendState blocks until the machine resumes, so it is started
+        # and left alone rather than waited on - waiting would look like a
+        # hang for however long the machine stays asleep.
+        script = (
+            "Add-Type -AssemblyName System.Windows.Forms; "
+            "[System.Windows.Forms.Application]::SetSuspendState('Suspend', $false, $false)"
+        )
+        try:
+            subprocess.Popen(
+                [
+                    "powershell", "-NoProfile", "-NonInteractive",
+                    "-ExecutionPolicy", "Bypass", "-Command", script,
+                ],
+                **_no_window_kwargs(),
+            )
+        except OSError as exc:
+            return False, f"Could not sleep: {exc}"
+
+        note = ""
+        # Windows quietly turns a sleep request into hibernation when
+        # hibernation is enabled - and a hibernated machine powers down its
+        # network card, so Wake-on-LAN stops working.
+        if hibernation_enabled():
+            note = (
+                "\n\nNote: hibernation is enabled, so Windows may hibernate instead "
+                "of sleeping. Wake-on-LAN usually does not work from hibernation.\n"
+                "To force real sleep, run as administrator:  powercfg /hibernate off"
+            )
+        return True, (
+            "Going to sleep. I cannot answer again until you wake it yourself." + note
+        )
+
+    if IS_MAC:
         code, _, err = _run(["pmset", "sleepnow"])
     elif shutil.which("systemctl"):
         code, _, err = _run(["systemctl", "suspend"])
