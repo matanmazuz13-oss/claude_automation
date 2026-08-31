@@ -167,6 +167,7 @@ BOT_COMMANDS = [
     ("wake", "Wake another machine on this network"),
     ("cycle", "Sleep, waking now and then to check for messages"),
     ("shots", "Screenshot after every task, on or off"),
+    ("schedule", "Have Windows wake this machine on a schedule"),
     ("version", "Which copy of the code is running"),
     ("watch", "Tell me when something happens"),
     ("watches", "What is being watched"),

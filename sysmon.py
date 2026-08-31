@@ -1177,3 +1177,80 @@ def pid_alive(pid: int) -> bool:
     except OSError:
         return False
     return True
+
+
+# --------------------------------------------------------------------------
+# A standing wake schedule, kept by Windows rather than by this process
+# --------------------------------------------------------------------------
+
+# A waitable timer dies with the process that set it, so it cannot help after
+# a reboot, a crash, or a sleep nobody armed. A scheduled task outlives all
+# three: Windows wakes the machine whether or not the bot was ready for it.
+WAKE_TASK_NAME = "ClaudeBotWakeCheck"
+
+
+def install_wake_schedule(minutes: int) -> tuple[bool, str]:
+    """Have Windows wake this machine every `minutes`, indefinitely."""
+    if not IS_WINDOWS:
+        return False, "A standing wake schedule is only wired up for Windows here."
+    if minutes < 1:
+        return False, "A wake schedule needs a positive number of minutes."
+
+    # The task does nothing on purpose. Waking the machine is the whole job;
+    # the bot is already running and notices the wake by itself.
+    script = (
+        "$action = New-ScheduledTaskAction -Execute 'cmd.exe' -Argument '/c exit'; "
+        "$trigger = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) "
+        f"-RepetitionInterval (New-TimeSpan -Minutes {int(minutes)}) "
+        "-RepetitionDuration (New-TimeSpan -Days 3650); "
+        "$settings = New-ScheduledTaskSettingsSet -WakeToRun -AllowStartIfOnBatteries "
+        "-DontStopIfGoingOnBatteries -StartWhenAvailable "
+        "-ExecutionTimeLimit (New-TimeSpan -Minutes 1); "
+        f"Register-ScheduledTask -TaskName {ps_quote(WAKE_TASK_NAME)} -Action $action "
+        "-Trigger $trigger -Settings $settings -Force | Out-Null; 'OK'"
+    )
+    code, out, err = _powershell(script, timeout=60)
+    if code != 0 or "OK" not in out:
+        detail = (err or out).strip()[:300]
+        return False, f"Could not create the wake schedule:\n{detail}"
+
+    note = "" if wake_timers_allowed() is not False else "\n\n" + WAKE_TIMERS_FIX
+    return True, (
+        f"Windows will now wake this machine every {minutes} minutes, on its own.\n"
+        "It survives a restart, a crash, and a sleep nobody armed." + note
+    )
+
+
+def wake_schedule_minutes() -> int | None:
+    """The interval of the standing schedule, or None when there is none."""
+    if not IS_WINDOWS:
+        return None
+    script = (
+        f"$t = Get-ScheduledTask -TaskName {ps_quote(WAKE_TASK_NAME)} "
+        "-ErrorAction SilentlyContinue; "
+        "if ($t) { $t.Triggers[0].Repetition.Interval } else { '' }"
+    )
+    code, out, _ = _powershell(script, timeout=30)
+    if code != 0 or not out.strip():
+        return None
+    # Repetition intervals come back as ISO 8601 durations: PT30M, PT1H, P1D.
+    match = re.search(r"P(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?)?", out.strip())
+    if not match or not any(match.groups()):
+        return None
+    days, hours, mins = (int(g or 0) for g in match.groups())
+    total = days * 24 * 60 + hours * 60 + mins
+    return total or None
+
+
+def remove_wake_schedule() -> tuple[bool, str]:
+    """Take the standing schedule away again."""
+    if not IS_WINDOWS:
+        return False, "A standing wake schedule is only wired up for Windows here."
+    script = (
+        f"Unregister-ScheduledTask -TaskName {ps_quote(WAKE_TASK_NAME)} "
+        "-Confirm:$false -ErrorAction SilentlyContinue; 'OK'"
+    )
+    code, out, err = _powershell(script, timeout=60)
+    if code != 0 or "OK" not in out:
+        return False, f"Could not remove the wake schedule:\n{(err or out).strip()[:300]}"
+    return True, "The machine will no longer wake itself on a schedule."

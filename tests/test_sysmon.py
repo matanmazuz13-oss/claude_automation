@@ -146,6 +146,10 @@ check("the bot suppresses claude's console",
 # --- open_target -------------------------------------------------------------
 # Nothing here may reach a shell, and only http/https or a real path may open.
 
+# Captured before the first stub: every "restore" below reaches for this, and
+# reaching for whatever was current would only hand back an earlier stub.
+REAL_POPEN = sysmon.subprocess.Popen
+
 launched: list[str] = []
 sysmon.subprocess.Popen = lambda cmd, *a, **k: launched.append(cmd[-1])
 sysmon.shutil.which = lambda name: "/usr/bin/" + name
@@ -265,7 +269,7 @@ check("nothing is held at rest", sysmon.awake_state() is False)
 okay, msg = sysmon.keep_awake(False)
 check("turning it off when already off is fine", okay and "already" in msg.lower(), msg)
 
-real_popen = sysmon.subprocess.Popen
+real_popen = REAL_POPEN
 
 
 class _Held:
@@ -301,7 +305,7 @@ sysmon.subprocess.Popen = real_popen
 # --- sleeping, never shutting down -------------------------------------------
 
 started: list[list[str]] = []
-real_popen2 = sysmon.subprocess.Popen
+real_popen2 = REAL_POPEN
 sysmon.subprocess.Popen = lambda cmd, *a, **k: (started.append(cmd), _Held())[1]
 real_is_win = sysmon.IS_WINDOWS
 real_hibernation = sysmon.hibernation_enabled
@@ -492,6 +496,70 @@ missing = 999999
 while sysmon.pid_alive(missing) and missing > 2:
     missing -= 1
 check("a pid nobody is using reads as gone", sysmon.pid_alive(missing) is False, missing)
+
+
+# --- the wake schedule Windows keeps -----------------------------------------
+
+check("installing is refused off Windows", sysmon.install_wake_schedule(60)[0] is False or sysmon.IS_WINDOWS)
+check("a nonsense interval is refused first",
+      sysmon.install_wake_schedule(0)[1].startswith("A standing wake schedule")
+      or "positive number" in sysmon.install_wake_schedule(0)[1],
+      sysmon.install_wake_schedule(0)[1])
+check("there is no schedule to read off Windows",
+      sysmon.IS_WINDOWS or sysmon.wake_schedule_minutes() is None)
+
+real_ps = sysmon._powershell
+real_win = sysmon.IS_WINDOWS
+sysmon.IS_WINDOWS = True
+scripts: list[str] = []
+
+real_allowed = sysmon.wake_timers_allowed
+sysmon.wake_timers_allowed = lambda: True
+sysmon._powershell = lambda script, timeout=30: (scripts.append(script), (0, "OK", ""))[1]
+okay, message = sysmon.install_wake_schedule(90)
+check("a schedule is installed", okay, message)
+script = scripts[-1]
+check("it asks to wake the machine", "-WakeToRun" in script, script)
+check("with the interval requested", "New-TimeSpan -Minutes 90" in script, script)
+check("repeating rather than firing once", "-RepetitionDuration" in script, script)
+check("and the task does nothing itself", "/c exit" in script, script)
+check("it replaces an existing task instead of failing", "-Force" in script, script)
+check("the reply says it outlives a restart", "survives a restart" in message, message)
+
+sysmon._powershell = lambda script, timeout=30: (1, "", "Access is denied.")
+okay, message = sysmon.install_wake_schedule(90)
+check("a refused install is reported", not okay and "Could not create" in message, message)
+check("and passes on what Windows said", "Access is denied" in message, message)
+
+for text, expected in (("PT30M", 30), ("PT1H", 60), ("PT2H30M", 150), ("P1D", 1440)):
+    sysmon._powershell = lambda script, timeout=30, _t=text: (0, _t, "")
+    check(f"{text} reads as {expected} minutes", sysmon.wake_schedule_minutes() == expected,
+          sysmon.wake_schedule_minutes())
+
+sysmon._powershell = lambda script, timeout=30: (0, "", "")
+check("no task means no schedule", sysmon.wake_schedule_minutes() is None)
+sysmon._powershell = lambda script, timeout=30: (0, "not a duration", "")
+check("output that makes no sense means no schedule", sysmon.wake_schedule_minutes() is None)
+sysmon._powershell = lambda script, timeout=30: (1, "", "boom")
+check("a failed query means no schedule", sysmon.wake_schedule_minutes() is None)
+
+scripts.clear()
+sysmon._powershell = lambda script, timeout=30: (scripts.append(script), (0, "OK", ""))[1]
+okay, message = sysmon.remove_wake_schedule()
+check("the schedule can be removed", okay, message)
+check("by unregistering the task", "Unregister-ScheduledTask" in scripts[-1], scripts[-1])
+check("without stopping to ask", "-Confirm:$false" in scripts[-1], scripts[-1])
+
+# A machine set to ignore wake timers gets told so, since the schedule alone
+# would then be silently useless.
+sysmon.wake_timers_allowed = lambda: False
+sysmon._powershell = lambda script, timeout=30: (0, "OK", "")
+okay, message = sysmon.install_wake_schedule(90)
+check("a machine that ignores wake timers is warned", "Allow wake timers" in message, message)
+
+sysmon.wake_timers_allowed = real_allowed
+sysmon._powershell = real_ps
+sysmon.IS_WINDOWS = real_win
 
 print()
 if failures:

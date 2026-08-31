@@ -753,6 +753,7 @@ Controlling the machine:
 /sleep now - put it to sleep (I go quiet until you wake it)
 /wake - send a wake packet to another machine on this network
 /cycle 30 - sleep, waking every 30 min to check for messages (/cycle on repeats it)
+/schedule 60 - the same, kept by Windows: survives restarts and crashes
 /shots on|off - a picture of the screen after every task (on by default)
 /clip - read the clipboard;  /clip <text> - set it
 
@@ -837,7 +838,7 @@ KNOWN_COMMANDS = (
     "previous", "back", "vol", "volume", "lock", "awake", "stayawake",
     "sleep", "wake", "cycle", "shots", "watch", "watches", "watching",
     "unwatch", "clip", "clipboard", "ls", "dir", "files", "get",
-    "version", "ver",
+    "version", "ver", "schedule",
 )
 
 
@@ -924,6 +925,8 @@ def handle_command(chat_id: str, text: str) -> bool:
         spawn(lambda: do_wake(chat_id, arg))
     elif cmd == "cycle":
         spawn(lambda: do_cycle(chat_id, arg))
+    elif cmd == "schedule":
+        spawn(lambda: do_schedule(chat_id, arg))
     elif cmd == "shots":
         do_shots(chat_id, arg)
     elif cmd in ("version", "ver"):
@@ -1344,7 +1347,9 @@ CYCLE_SETTLE_SECONDS = 120   # how long each quiet tick stays up before sleeping
 _cycle_lock = threading.Lock()
 _cycle_minutes: int | None = None
 _cycle_resleep_at: float | None = None
-_cycle_armed_at: float | None = None
+
+# Set when Windows keeps the schedule, so the cycle stops arming its own.
+scheduled_wake_minutes: int | None = None
 
 
 def cycle_state() -> int | None:
@@ -1355,12 +1360,11 @@ def cycle_state() -> int | None:
 
 def stop_cycle() -> bool:
     """Stop waking on a timer. True if it was running."""
-    global _cycle_minutes, _cycle_resleep_at, _cycle_armed_at
+    global _cycle_minutes, _cycle_resleep_at
     with _cycle_lock:
         was_running = _cycle_minutes is not None
         _cycle_minutes = None
         _cycle_resleep_at = None
-        _cycle_armed_at = None
     sysmon.cancel_wake_timer()
     return was_running
 
@@ -1375,18 +1379,17 @@ def note_activity() -> None:
         start_wake_grace()
 
 
-def woke_on_our_alarm() -> bool:
-    """Did the alarm get us up, or did somebody wake the machine?
+def woke_on_our_alarm(gap: float) -> bool:
+    """Did an alarm get us up, or did somebody wake the machine?
 
-    A wake far earlier than the interval was not ours - most likely a person
-    is standing at the machine, and sliding it back to sleep two minutes
-    later with no explanation would be rude.
+    A sleep far shorter than the interval was not our alarm - most likely a
+    person is standing at the machine, and sliding it back to sleep two
+    minutes later with no explanation would be rude.
     """
-    with _cycle_lock:
-        minutes, armed_at = _cycle_minutes, _cycle_armed_at
-    if minutes is None or armed_at is None:
+    minutes = cycle_state()
+    if minutes is None:
         return False
-    return time.time() - armed_at >= minutes * 60 * 0.6
+    return gap >= minutes * 60 * 0.6
 
 
 def begin_cycle_tick() -> None:
@@ -1426,14 +1429,19 @@ def cycle_sleep() -> tuple[bool, str]:
     if minutes is None:
         return False, "The wake cycle is not running."
 
-    armed, message = sysmon.arm_wake_timer(minutes * 60)
-    if not armed:
-        # Sleeping now would mean sleeping with no way back, so do not.
-        stop_cycle()
-        return False, (
-            f"{message}\nStaying awake instead - sleeping with no alarm set would "
-            "leave the machine unreachable."
-        )
+    if scheduled_wake_minutes is None:
+        armed, message = sysmon.arm_wake_timer(minutes * 60)
+        if not armed:
+            # Sleeping now would mean sleeping with no way back, so do not.
+            stop_cycle()
+            return False, (
+                f"{message}\nStaying awake instead - sleeping with no alarm set "
+                "would leave the machine unreachable."
+            )
+    else:
+        # Windows holds the alarm; this process setting another would only add
+        # a second wake between the scheduled ones.
+        message = f"Windows will wake it again within {minutes} minutes."
 
     cancel_wake_grace()
     sysmon.keep_awake(False)
@@ -1441,9 +1449,6 @@ def cycle_sleep() -> tuple[bool, str]:
     if not slept:
         stop_cycle()
         return False, sleep_message
-    global _cycle_armed_at
-    with _cycle_lock:
-        _cycle_armed_at = time.time()
     return True, message
 
 
@@ -1537,6 +1542,82 @@ def do_cycle(chat_id: str, arg: str) -> None:
         send_message(chat_id, problem)
 
 
+SCHEDULE_USAGE = (
+    "Usage:\n"
+    "/schedule 60     have Windows wake this machine every 60 minutes, for good\n"
+    "/schedule off    stop that\n\n"
+    "Unlike /cycle, this survives a restart, a crash, and a sleep nobody armed - "
+    "so it still works when you forgot to send anything before you left.\n"
+    f"The interval can be {CYCLE_MIN_MINUTES} to {CYCLE_MAX_MINUTES} minutes."
+)
+
+
+def adopt_schedule() -> int | None:
+    """Follow whatever standing schedule Windows already holds.
+
+    Called at startup too, so a machine that reboots comes back into the same
+    arrangement without anybody asking it to.
+    """
+    global scheduled_wake_minutes, _cycle_minutes
+    minutes = sysmon.wake_schedule_minutes()
+    scheduled_wake_minutes = minutes
+    if minutes is not None:
+        with _cycle_lock:
+            _cycle_minutes = minutes
+    return minutes
+
+
+def do_schedule(chat_id: str, arg: str) -> None:
+    global scheduled_wake_minutes
+    choice = arg.strip().lower()
+
+    if choice in ("", "status"):
+        minutes = sysmon.wake_schedule_minutes()
+        send_message(
+            chat_id,
+            f"Windows wakes this machine every {minutes} minutes.\n"
+            "Send /schedule off to stop."
+            if minutes is not None
+            else SCHEDULE_USAGE,
+        )
+        return
+
+    if choice in ("off", "stop", "0"):
+        okay, message = sysmon.remove_wake_schedule()
+        if okay:
+            scheduled_wake_minutes = None
+            stop_cycle()
+        send_message(chat_id, message)
+        return
+
+    if not choice.isdigit():
+        send_message(chat_id, SCHEDULE_USAGE)
+        return
+
+    minutes = int(choice)
+    if not CYCLE_MIN_MINUTES <= minutes <= CYCLE_MAX_MINUTES:
+        send_message(
+            chat_id,
+            f"Pick between {CYCLE_MIN_MINUTES} and {CYCLE_MAX_MINUTES} minutes.",
+        )
+        return
+
+    okay, message = sysmon.install_wake_schedule(minutes)
+    if not okay:
+        send_message(chat_id, message)
+        return
+
+    adopt_schedule()
+    send_message(
+        chat_id,
+        message + "\n\n"
+        "You do not have to tell me anything before you leave any more: when the "
+        "machine sleeps, it comes back up on its own, looks for a message, and "
+        f"goes back to sleep if there is none.\nAsk for anything and you will "
+        f"have an answer within {minutes} minutes.",
+    )
+
+
 def describe_watch(watch: dict) -> str:
     kind, arg = watch.get("kind"), watch.get("arg")
     return {
@@ -1619,7 +1700,7 @@ def watch_tick(gap: float) -> None:
     # The clock jumping far further than we slept means the machine was
     # suspended in between - which is the only way to notice a wake, since
     # the process itself is never restarted by one.
-    if gap > WAKE_GAP and woke_on_our_alarm():
+    if gap > WAKE_GAP and woke_on_our_alarm(gap):
         # An alarm we set ourselves. Say nothing - the whole point is that
         # most of these ticks are nobody's business.
         begin_cycle_tick()
@@ -1846,6 +1927,10 @@ def main() -> None:
             CLAUDE_BIN,
             locate,
         )
+
+    standing = adopt_schedule()
+    if standing is not None:
+        log.info("Windows wakes this machine every %s minutes", standing)
 
     threading.Thread(target=watcher_loop, daemon=True).start()
 

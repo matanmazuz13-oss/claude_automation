@@ -412,6 +412,7 @@ check("/help lists /wake", "/wake" in help_text)
 check("/help lists /cycle", "/cycle" in help_text)
 check("/help lists /shots", "/shots" in help_text)
 check("/help lists /version", "/version" in help_text)
+check("/help lists /schedule", "/schedule" in help_text)
 check("/help fits in one message", 0 < len(help_text) < 4000, len(help_text))
 
 push(555, "/sys")
@@ -1074,6 +1075,91 @@ snap = wait_for(lambda s: any("Usage:" in t for t in texts(s[mark:])), timeout=2
 check("the usage shows the interval you would repeat",
       any("45 minutes you picked last" in t for t in texts(snap[mark:])), texts(snap[mark:]))
 
+
+# --- /schedule: the alarm Windows keeps, not this process --------------------
+
+installed: list[int] = []
+removed: list[int] = []
+standing: list[int | None] = [None]
+bot.sysmon.install_wake_schedule = lambda m: (
+    installed.append(m), standing.__setitem__(0, m),
+    (True, f"Windows will now wake this machine every {m} minutes, on its own.")
+)[2]
+bot.sysmon.remove_wake_schedule = lambda: (
+    removed.append(1), standing.__setitem__(0, None),
+    (True, "The machine will no longer wake itself on a schedule.")
+)[2]
+bot.sysmon.wake_schedule_minutes = lambda: standing[0]
+
+bot.stop_cycle()
+bot.scheduled_wake_minutes = None
+
+mark = len(sent)
+push(555, "/schedule")
+snap = wait_for(lambda s: any("Usage:" in t for t in texts(s[mark:])), timeout=20)
+check("/schedule alone explains itself when there is none", installed == [], installed)
+
+mark = len(sent)
+push(555, "/schedule 3")
+snap = wait_for(lambda s: any("Pick between" in t for t in texts(s[mark:])), timeout=20)
+check("too short an interval is refused", installed == [], installed)
+
+mark = len(sent)
+push(555, "/schedule 60")
+snap = wait_for(lambda s: any("wake this machine every 60" in t for t in texts(s[mark:])),
+                timeout=20)
+check("/schedule 60 installs the schedule", installed == [60], installed)
+check("the cycle follows the schedule", bot.cycle_state() == 60, bot.cycle_state())
+check("and knows Windows holds the alarm", bot.scheduled_wake_minutes == 60)
+check("it says you need not arm anything before leaving",
+      any("before you leave" in t for t in texts(snap[mark:])), texts(snap[mark:]))
+
+# With Windows holding the alarm, the bot must not set a second one of its own.
+armed.clear()
+slept_again.clear()
+okay, message = bot.cycle_sleep()
+check("a scheduled machine sleeps", okay and slept_again == [1], (okay, slept_again))
+check("without arming a timer of its own", armed == [], armed)
+check("and says who will wake it", "Windows will wake it" in message, message)
+
+mark = len(sent)
+push(555, "/schedule")
+snap = wait_for(lambda s: any("every 60 minutes" in t for t in texts(s[mark:])), timeout=20)
+check("/schedule reports the standing schedule", bot.cycle_state() == 60)
+
+# A restart must come back into the same arrangement without being told.
+bot.stop_cycle()
+bot.scheduled_wake_minutes = None
+check("a restart finds the schedule again", bot.adopt_schedule() == 60)
+check("and turns the cycle back on", bot.cycle_state() == 60, bot.cycle_state())
+
+mark = len(sent)
+push(555, "/schedule off")
+snap = wait_for(lambda s: any("no longer wake itself" in t for t in texts(s[mark:])), timeout=20)
+check("/schedule off removes it", removed == [1], removed)
+check("and stops the cycle with it", bot.cycle_state() is None, bot.cycle_state())
+check("and stops claiming Windows holds an alarm", bot.scheduled_wake_minutes is None)
+
+# Once Windows is not holding the alarm, the bot arms its own again.
+armed.clear()
+slept_again.clear()
+start_cycle(30)
+check("a plain cycle still arms its own timer", armed == [30 * 60], armed)
+bot.stop_cycle()
+
+# A schedule Windows refuses to create must not leave the bot pretending.
+bot.sysmon.install_wake_schedule = lambda m: (False, "Could not create the wake schedule:\naccess denied")
+mark = len(sent)
+push(555, "/schedule 60")
+snap = wait_for(lambda s: any("Could not create" in t for t in texts(s[mark:])), timeout=20)
+check("a refused schedule leaves the cycle off", bot.cycle_state() is None, bot.cycle_state())
+check("and claims no standing alarm", bot.scheduled_wake_minutes is None)
+
+standing[0] = None
+bot.sysmon.wake_schedule_minutes = lambda: None
+bot.adopt_schedule()
+bot.stop_cycle()
+
 mark = len(sent)
 push(555, "/cycle off")
 snap = wait_for(lambda s: any("Wake cycle off" in t for t in texts(s[mark:])), timeout=20)
@@ -1097,20 +1183,17 @@ check("and the cycle does not start", bot.cycle_state() is None, bot.cycle_state
 bot.sysmon.wake_timers_allowed = lambda: True
 bot.stop_cycle()
 
-# A wake is only "ours" if it landed near the alarm we set. Someone pressing a
-# key gets the normal wake notice, not a silent two-minute visit.
+# A wake is only "ours" if the machine slept about as long as the interval.
+# Someone pressing a key gets the normal wake notice, not a silent visit.
 armed.clear()
 slept_again.clear()
 start_cycle(30)
-check("arming records when the alarm was set", bot._cycle_armed_at is not None)
-check("a wake right after sleeping is not the alarm", not bot.woke_on_our_alarm())
-
-bot._cycle_armed_at = time.time() - 30 * 60
-check("a wake at the interval is the alarm", bot.woke_on_our_alarm())
-bot._cycle_armed_at = time.time() - 5 * 60
-check("a wake a sixth of the way in is somebody else", not bot.woke_on_our_alarm())
+check("a wake at the interval is the alarm", bot.woke_on_our_alarm(30 * 60))
+check("a slightly early wake is still the alarm", bot.woke_on_our_alarm(20 * 60))
+check("a wake a sixth of the way in is somebody else", not bot.woke_on_our_alarm(5 * 60))
+check("a wake seconds after sleeping is somebody else", not bot.woke_on_our_alarm(20))
 check("with no cycle running no wake is ours",
-      (bot.stop_cycle(), not bot.woke_on_our_alarm())[1])
+      (bot.stop_cycle(), not bot.woke_on_our_alarm(9999))[1])
 
 # The forty minute hold must never expire into a sleep with no alarm behind it.
 armed.clear()
@@ -1153,14 +1236,13 @@ bot.cancel_wake_grace()
 
 # The same wake, but on our own alarm: nothing said, and it goes back down.
 start_cycle(30)
-bot._cycle_armed_at = time.time() - 30 * 60
 armed.clear()
 slept_again.clear()
 real_settle2 = bot.CYCLE_SETTLE_SECONDS
 bot.CYCLE_SETTLE_SECONDS = 0
 
 mark = len(sent)
-bot.watch_tick(gap=bot.WAKE_GAP + 60)
+bot.watch_tick(gap=30 * 60)          # slept about as long as the interval
 check("a tick on our own alarm is silent", texts(sent[mark:]) == [], texts(sent[mark:]))
 check("a silent tick does not announce a wake", bot.cycle_state() == 30)
 
@@ -1170,8 +1252,8 @@ check("the quiet tick puts it back to sleep", slept_again == [1], slept_again)
 check("with the next alarm already set", armed == [30 * 60], armed)
 check("and still says nothing", texts(sent[mark:]) == [], texts(sent[mark:]))
 
-# Somebody woke the machine by hand while the cycle was running.
-bot._cycle_armed_at = time.time() - 60
+# Somebody woke the machine by hand while the cycle was running: a sleep far
+# too short to have been the alarm.
 armed.clear()
 slept_again.clear()
 mark = len(sent)
