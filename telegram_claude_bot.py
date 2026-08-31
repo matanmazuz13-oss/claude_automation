@@ -779,6 +779,7 @@ Setup:
 /help - this message
 /id - show this chat's id (needed for ALLOWED_CHAT_IDS)
 /pwd - show the current working directory
+/version - which copy of the code is running, and from where
 /cd <path> - change the working directory
 
 Send me a file and I save it into the working directory. Add a caption to say
@@ -835,6 +836,7 @@ KNOWN_COMMANDS = (
     "previous", "back", "vol", "volume", "lock", "awake", "stayawake",
     "sleep", "wake", "cycle", "shots", "watch", "watches", "watching",
     "unwatch", "clip", "clipboard", "ls", "dir", "files", "get",
+    "version", "ver",
 )
 
 
@@ -923,6 +925,8 @@ def handle_command(chat_id: str, text: str) -> bool:
         spawn(lambda: do_cycle(chat_id, arg))
     elif cmd == "shots":
         do_shots(chat_id, arg)
+    elif cmd in ("version", "ver"):
+        spawn(lambda: send_message(chat_id, version_report()))
     elif cmd == "watch":
         do_watch(chat_id, arg)
     elif cmd in ("watches", "watching"):
@@ -1180,6 +1184,36 @@ def do_shots(chat_id: str, arg: str) -> None:
         "Right - a picture of the screen after every task from now on."
         if choice == "on"
         else "No more screenshots after tasks. Ask for one any time with /screenshot.",
+    )
+
+
+BOT_FILE = Path(__file__).resolve()
+
+
+def running_commit() -> str:
+    """The commit of the checkout this process is actually running from."""
+    code, out, _ = sysmon._run(
+        ["git", "-C", str(BOT_FILE.parent), "log", "-1", "--format=%h %ad %s",
+         "--date=short"],
+        timeout=10,
+    )
+    return out.strip() if code == 0 and out.strip() else "not a git checkout"
+
+
+def version_report() -> str:
+    """Which copy of the code is answering, and how old it is.
+
+    Two clones of this repo look identical from Telegram, so when an update
+    seems not to have landed, this is the question that settles it.
+    """
+    changed = time.strftime("%Y-%m-%d %H:%M", time.localtime(BOT_FILE.stat().st_mtime))
+    newest = ", ".join("/" + c for c in ("cycle", "shots", "wake") if c in KNOWN_COMMANDS)
+    return (
+        f"Running from:\n{BOT_FILE}\n\n"
+        f"File last changed: {changed}\n"
+        f"Commit: {running_commit()}\n\n"
+        f"Newest commands in this copy: {newest}\n"
+        "If that path is not the folder you ran git pull in, that is the problem."
     )
 
 
@@ -1746,6 +1780,8 @@ def main() -> None:
     log.info("Authorized chats: %s", ", ".join(sorted(ALLOWED_CHAT_IDS)))
     log.info("Work dir: %s | permission mode: %s", DEFAULT_WORK_DIR, PERMISSION_MODE)
     log.info("Claude CLI: %s", CLAUDE_BIN)
+    # Logged every start, so a log from a stale clone identifies itself.
+    log.info("Running from: %s (%s)", BOT_FILE, running_commit())
     if not Path(CLAUDE_BIN).is_file():
         locate = "Get-Command claude" if IS_WINDOWS else "which claude"
         log.warning(

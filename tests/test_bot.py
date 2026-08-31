@@ -411,6 +411,7 @@ check("/help lists the watch commands", all(c in help_text for c in ("/screensho
 check("/help lists /wake", "/wake" in help_text)
 check("/help lists /cycle", "/cycle" in help_text)
 check("/help lists /shots", "/shots" in help_text)
+check("/help lists /version", "/version" in help_text)
 check("/help fits in one message", 0 < len(help_text) < 4000, len(help_text))
 
 push(555, "/sys")
@@ -447,6 +448,23 @@ check("a failed screenshot explains itself", any("No display found" in t for t i
 
 bot.sysmon.screenshot = real_screenshot
 
+
+
+# --- /version: which copy of the code is answering ---------------------------
+
+# Two clones of this repo are indistinguishable from the chat, so the bot has
+# to be able to say where it is running from.
+mark = len(sent)
+push(555, "/version")
+snap = wait_for(lambda s: any("Running from" in t for t in texts(s[mark:])), timeout=30)
+report = next(t for t in texts(snap[mark:]) if "Running from" in t)
+check("/version names the file it runs from", str(bot.BOT_FILE) in report, report)
+check("/version dates the code", "File last changed:" in report, report)
+check("/version reports the commit", "Commit:" in report, report)
+check("/version lists the newest commands", "/cycle" in report and "/shots" in report, report)
+check("/version says what a wrong path means", "git pull" in report, report)
+
+check("the commit lookup never raises", isinstance(bot.running_commit(), str))
 
 # --- a slash command we do not have -----------------------------------------
 

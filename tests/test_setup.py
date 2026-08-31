@@ -257,6 +257,7 @@ check("command menu includes the watch commands", {"screenshot", "sys", "ps"} <=
 check("command menu includes wake", "wake" in names, names)
 check("command menu includes cycle", "cycle" in names, names)
 check("command menu includes shots", "shots" in names, names)
+check("command menu includes version", "version" in names, names)
 check("command menu has no leading slashes", all(not n.startswith("/") for n in names), names)
 check("every command has a description", all(c.get("description") for c in cmd_payload["commands"]))
 
@@ -267,6 +268,51 @@ check("confirmation goes to the discovered chat", str(confirm.get("chat_id")) ==
 # else could authorize the wrong chat.
 update_calls = [p for m, p in calls if m == "getUpdates"]
 check("wizard clears the backlog first", update_calls and update_calls[0].get("offset") == -1, update_calls[:1])
+
+# What starts at login has to be this folder's bot. A second clone is the
+# quiet way an update looks like it did not land.
+real_entry = wiz.autostart_entry
+
+wiz.autostart_entry = lambda: (pathlib.Path("/nowhere/autostart"), "")
+captured = io.StringIO()
+sys.stdout = captured
+try:
+    missing_ok = wiz.check_autostart()
+finally:
+    sys.stdout = real_stdout
+check("no autostart entry is not a failure", missing_ok is True, captured.getvalue())
+check("but it is called out", "No autostart entry" in captured.getvalue(), captured.getvalue())
+
+wiz.autostart_entry = lambda: (
+    pathlib.Path("/nowhere/autostart"),
+    f"ExecStart=/usr/bin/python3 {wiz.BOT_SCRIPT}\n",
+)
+captured = io.StringIO()
+sys.stdout = captured
+try:
+    same_ok = wiz.check_autostart()
+finally:
+    sys.stdout = real_stdout
+check("an entry pointing here passes", same_ok is True, captured.getvalue())
+
+wiz.autostart_entry = lambda: (
+    pathlib.Path("/nowhere/autostart"),
+    'shell.Run """C:\\Py\\pythonw.exe"" ""C:\\other\\telegram_claude_bot.py"""\n',
+)
+captured = io.StringIO()
+sys.stdout = captured
+try:
+    other_ok = wiz.check_autostart()
+finally:
+    sys.stdout = real_stdout
+report = captured.getvalue()
+check("an entry pointing at another clone fails", other_ok is False, report)
+check("and names the copy that actually starts",
+      "C:\\other\\telegram_claude_bot.py" in report, report)
+check("and says how to repoint it", "--autostart" in report, report)
+
+# The rest of the checks are about .env, so keep autostart out of their way.
+wiz.autostart_entry = lambda: (pathlib.Path("/nowhere/autostart"), "")
 
 # --check must pass against what the wizard just wrote.
 captured = io.StringIO()

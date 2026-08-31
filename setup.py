@@ -23,6 +23,7 @@ import getpass
 import json
 import os
 import platform
+import re
 import shutil
 import subprocess
 import sys
@@ -166,6 +167,7 @@ BOT_COMMANDS = [
     ("wake", "Wake another machine on this network"),
     ("cycle", "Sleep, waking now and then to check for messages"),
     ("shots", "Screenshot after every task, on or off"),
+    ("version", "Which copy of the code is running"),
     ("watch", "Tell me when something happens"),
     ("watches", "What is being watched"),
     ("unwatch", "Stop watching something"),
@@ -660,6 +662,51 @@ def send_confirmation(token: str, chat_id: str) -> None:
 # --------------------------------------------------------------------------
 
 
+def autostart_entry() -> tuple[Path | None, str]:
+    """The autostart file this OS would use, and what it contains."""
+    if IS_WINDOWS:
+        path = (
+            Path(os.environ.get("APPDATA", Path.home() / "AppData/Roaming"))
+            / "Microsoft/Windows/Start Menu/Programs/Startup"
+            / "claude-telegram-bot.vbs"
+        )
+    elif IS_LINUX:
+        path = Path.home() / ".config/systemd/user/claude-telegram-bot.service"
+    else:
+        path = Path.home() / "Library/LaunchAgents/com.claude.telegram.bridge.plist"
+    if not path.is_file():
+        return path, ""
+    try:
+        return path, path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return path, ""
+
+
+def check_autostart() -> bool:
+    """Does the thing that starts at login point at THIS folder?
+
+    Two clones of the repo is the quiet way an update appears not to land:
+    git pull updates one, autostart keeps launching the other.
+    """
+    path, contents = autostart_entry()
+    if not contents:
+        warn(f"No autostart entry at {path}")
+        info("The bot only runs while you start it by hand. Run the setup to install one.")
+        return True
+
+    if str(BOT_SCRIPT) in contents:
+        ok(f"Autostart runs this folder's bot: {path}")
+        return True
+
+    bad(f"Autostart points somewhere else, not at {BOT_SCRIPT}")
+    other = re.findall(r"[A-Za-z]:\\[^\"']*telegram_claude_bot\.py|/[^\s\"']*telegram_claude_bot\.py", contents)
+    if other:
+        info(f"It starts: {other[0]}")
+        info("That is the copy answering in Telegram - update that one, or")
+    info(f"reinstall autostart for this folder:  {'python' if IS_WINDOWS else 'python3'} setup.py --autostart")
+    return False
+
+
 def run_check() -> int:
     heading("Checking the current setup")
     values = read_existing_env()
@@ -668,6 +715,8 @@ def run_check() -> int:
     if not check_python():
         problems += 1
     if not check_claude():
+        problems += 1
+    if not check_autostart():
         problems += 1
 
     token = values.get("TELEGRAM_BOT_TOKEN", "")
@@ -733,6 +782,11 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Set up the Telegram -> Claude Code bridge.")
     parser.add_argument("--check", action="store_true", help="verify without changing anything")
     parser.add_argument(
+        "--autostart",
+        action="store_true",
+        help="reinstall the login entry so it starts this folder's bot",
+    )
+    parser.add_argument(
         "--commands",
         action="store_true",
         help="re-register the / menu after an update, changing nothing else",
@@ -755,6 +809,9 @@ def main() -> int:
         return run_check()
     if args.commands:
         return run_menu_refresh()
+    if args.autostart:
+        heading("Reinstalling autostart")
+        return 0 if install_autostart() else 1
 
     heading("Step 0 - Requirements")
     if not check_python():
@@ -789,6 +846,7 @@ def main() -> int:
     print("  Then message your bot in Telegram. Try /sys or /screenshot.")
     print(f"  Re-check anything later:  {runner} setup.py --check")
     print(f"  Refresh the / menu:       {runner} setup.py --commands")
+    print(f"  Repoint autostart here:   {runner} setup.py --autostart")
     print()
     warn("The machine must be awake to receive tasks - turn off sleep mode.")
     print()
