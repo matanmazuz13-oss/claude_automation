@@ -561,6 +561,51 @@ sysmon.wake_timers_allowed = real_allowed
 sysmon._powershell = real_ps
 sysmon.IS_WINDOWS = real_win
 
+
+# --- what is allowed to wake this machine ------------------------------------
+
+# A machine that gets up on its own is usually blamed on the newest thing set
+# up, and it is usually something older that nobody remembers.
+check("wake sources are Windows-only", sysmon.IS_WINDOWS or "only wired up for Windows" in sysmon.wake_sources())
+
+real_run_w = sysmon._run
+real_win_w = sysmon.IS_WINDOWS
+sysmon.IS_WINDOWS = True
+asked: list[list[str]] = []
+
+
+def _fake_powercfg(cmd, timeout=15):
+    asked.append(cmd)
+    if "/lastwake" in cmd:
+        return 0, "Wake History Count - 1\nWake Source Count - 1\nType: Wake Timer\nOwner: Task Scheduler\nOwner Supplied Reason: NT TASK\\ClaudeBotWakeCheck", ""
+    if "/waketimers" in cmd:
+        return 0, "Timer set by [SERVICE] Task Scheduler expires at 8:00:00.\nReason: NT TASK\\WakeAtEight", ""
+    return 0, "HID Keyboard Device\nEthernet Controller", ""
+
+
+sysmon._run = _fake_powercfg
+report = sysmon.wake_sources()
+check("it says what woke it last", "What woke it last" in report, report)
+check("naming the task responsible", "ClaudeBotWakeCheck" in report, report)
+check("it lists the timers still set", "WakeAtEight" in report, report)
+check("and the hardware that may wake it", "HID Keyboard Device" in report, report)
+check("with a word on what that means", "nudge of the desk" in report, report)
+check("it asks powercfg three ways",
+      [c[1] for c in asked] == ["/lastwake", "/waketimers", "/devicequery"], asked)
+
+sysmon._run = lambda cmd, timeout=15: (0, "There are no active wake timers in the system.", "")
+report = sysmon.wake_sources()
+check("no timers reads as none", "Wake timers set right now:\nNone." in report, report)
+
+sysmon._run = lambda cmd, timeout=15: (1, "", "boom")
+report = sysmon.wake_sources()
+check("a machine that will not answer still gets a report",
+      "did not record it" in report, report)
+check("and claims no timers it could not see", "None." in report, report)
+
+sysmon._run = real_run_w
+sysmon.IS_WINDOWS = real_win_w
+
 print()
 if failures:
     print(f"{len(failures)} check(s) FAILED: {failures}")

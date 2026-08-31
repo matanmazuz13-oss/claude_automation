@@ -1254,3 +1254,36 @@ def remove_wake_schedule() -> tuple[bool, str]:
     if code != 0 or "OK" not in out:
         return False, f"Could not remove the wake schedule:\n{(err or out).strip()[:300]}"
     return True, "The machine will no longer wake itself on a schedule."
+
+
+def wake_sources() -> str:
+    """What is allowed to wake this machine, and what woke it last.
+
+    A machine that gets up on its own is usually blamed on the last thing
+    that was set up, and it is usually something older.
+    """
+    if not IS_WINDOWS:
+        return "Listing wake sources is only wired up for Windows here."
+
+    parts = []
+
+    code, out, _ = _run(["powercfg", "/lastwake"], timeout=20)
+    last = out.strip() if code == 0 and out.strip() else ""
+    parts.append("What woke it last:\n" + (last or "Windows did not record it."))
+
+    code, out, _ = _run(["powercfg", "/waketimers"], timeout=20)
+    timers = out.strip() if code == 0 else ""
+    if not timers or "no active wake timers" in timers.lower():
+        parts.append("Wake timers set right now:\nNone.")
+    else:
+        parts.append("Wake timers set right now:\n" + timers)
+
+    code, out, _ = _run(["powercfg", "/devicequery", "wake_armed"], timeout=20)
+    devices = out.strip() if code == 0 else ""
+    if devices and "none" not in devices.lower():
+        parts.append(
+            "Hardware allowed to wake it:\n" + devices
+            + "\n\nA mouse or keyboard here means a nudge of the desk wakes it too."
+        )
+
+    return "\n\n".join(parts)

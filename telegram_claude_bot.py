@@ -755,6 +755,7 @@ Controlling the machine:
 /wake - send a wake packet to another machine on this network
 /cycle 30 - sleep, waking every 30 min to check for messages (/cycle on repeats it)
 /schedule 60 - the same, kept by Windows: survives restarts and crashes
+/wakers - what is allowed to wake this machine, and what woke it last
 /shots on|off - a picture of the screen after every task (on by default)
 /clip - read the clipboard;  /clip <text> - set it
 
@@ -843,6 +844,7 @@ KNOWN_COMMANDS = (
     "sleep", "wake", "cycle", "shots", "watch", "watches", "watching",
     "unwatch", "clip", "clipboard", "ls", "dir", "files", "get",
     "version", "ver", "schedule", "menu", "update", "restart",
+    "wakers", "waketimers",
 )
 
 
@@ -931,6 +933,8 @@ def handle_command(chat_id: str, text: str) -> bool:
         spawn(lambda: do_cycle(chat_id, arg))
     elif cmd == "schedule":
         spawn(lambda: do_schedule(chat_id, arg))
+    elif cmd in ("wakers", "waketimers"):
+        spawn(lambda: send_long(chat_id, sysmon.wake_sources(), "wake sources"))
     elif cmd == "shots":
         do_shots(chat_id, arg)
     elif cmd == "menu":

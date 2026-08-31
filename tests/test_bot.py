@@ -414,6 +414,7 @@ check("/help lists /cycle", "/cycle" in help_text)
 check("/help lists /shots", "/shots" in help_text)
 check("/help lists /version", "/version" in help_text)
 check("/help lists /schedule", "/schedule" in help_text)
+check("/help lists /wakers", "/wakers" in help_text)
 check("/help fits in one message", 0 < len(help_text) < 4000, len(help_text))
 
 push(555, "/sys")
