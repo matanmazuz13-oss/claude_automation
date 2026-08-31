@@ -89,6 +89,10 @@ DISALLOWED_TOOLS = env("DISALLOWED_TOOLS")
 # listed here is handed over with --add-dir, which is the only way it can
 # reach Downloads, the Desktop, or anything else outside WORK_DIR.
 EXTRA_DIRS = [d.strip() for d in env("EXTRA_DIRS").split(",") if d.strip()]
+# The MAC of a machine this bot may wake. Only useful when the bot runs on a
+# device that never sleeps - the sleeping machine cannot wake itself.
+WOL_MAC = env("WOL_MAC")
+WOL_BROADCAST = env("WOL_BROADCAST") or "255.255.255.255"
 TASK_TIMEOUT = int(env("TASK_TIMEOUT_SECONDS") or "1800")
 STATE_FILE = Path(env("STATE_FILE") or (SCRIPT_DIR / "bot_state.json"))
 LOG_FILE = env("LOG_FILE")
@@ -743,6 +747,7 @@ Controlling the machine:
 /lock - lock the screen (everything keeps running)
 /awake on|off - keep the machine awake so I stay reachable
 /sleep now - put it to sleep (I go quiet until you wake it)
+/wake - send a wake packet to another machine on this network
 /clip - read the clipboard;  /clip <text> - set it
 
 Telling you first:
@@ -896,6 +901,8 @@ def handle_command(chat_id: str, text: str) -> bool:
         spawn(lambda: do_awake(chat_id, arg))
     elif cmd == "sleep":
         spawn(lambda: do_sleep(chat_id, arg))
+    elif cmd == "wake":
+        spawn(lambda: do_wake(chat_id, arg))
     elif cmd == "watch":
         do_watch(chat_id, arg)
     elif cmd in ("watches", "watching"):
@@ -977,6 +984,21 @@ def do_awake(chat_id: str, arg: str) -> None:
     okay, message = sysmon.keep_awake(choice == "on")
     if okay and choice == "on":
         message = "Staying awake for as long as you want now - no countdown."
+    send_message(chat_id, message)
+
+
+def do_wake(chat_id: str, arg: str) -> None:
+    mac = arg.strip() or WOL_MAC
+    if not mac:
+        send_message(
+            chat_id,
+            "Usage: /wake <mac address>\n"
+            "Or set WOL_MAC in .env and just send /wake.\n\n"
+            "This only works from a device that is awake on the same network as "
+            "the machine you are waking - a sleeping machine cannot wake itself.",
+        )
+        return
+    okay, message = sysmon.wake_on_lan(mac, WOL_BROADCAST)
     send_message(chat_id, message)
 
 

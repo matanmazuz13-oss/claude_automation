@@ -933,6 +933,52 @@ def process_running(name: str) -> bool | None:
     return code == 0
 
 
+def normalize_mac(mac: str) -> str | None:
+    """Reduce a MAC in any common notation to twelve lower-case hex digits."""
+    digits = re.sub(r"[^0-9a-fA-F]", "", mac)
+    return digits.lower() if len(digits) == 12 else None
+
+
+def magic_packet(mac: str) -> bytes | None:
+    """The Wake-on-LAN payload: six 0xFF bytes, then the MAC sixteen times."""
+    clean = normalize_mac(mac)
+    if clean is None:
+        return None
+    return b"\xff" * 6 + bytes.fromhex(clean) * 16
+
+
+def wake_on_lan(mac: str, broadcast: str = "255.255.255.255") -> tuple[bool, str]:
+    """Send a wake packet to a sleeping machine on this network.
+
+    Only useful from a machine that is itself awake - which is the whole point
+    of running this from a second device that never sleeps.
+    """
+    packet = magic_packet(mac)
+    if packet is None:
+        return False, (
+            f"That is not a MAC address:\n{mac}\n"
+            "It should be twelve hex digits, like  A1:B2:C3:D4:E5:F6"
+        )
+
+    sent_to = []
+    # Port 9 is the usual one, but some hardware only listens on 7.
+    for port in (9, 7):
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+                sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+                sock.sendto(packet, (broadcast, port))
+            sent_to.append(port)
+        except OSError as exc:
+            log_detail = f"port {port}: {exc}"
+            if not sent_to:
+                return False, f"Could not send the wake packet ({log_detail})."
+    return True, (
+        f"Wake packet sent to {normalize_mac(mac)} on {broadcast} "
+        f"(port{'s' if len(sent_to) > 1 else ''} {', '.join(map(str, sent_to))}).\n"
+        "It only works if that machine is asleep on this same network."
+    )
+
+
 def hibernation_enabled() -> bool | None:
     """Is hibernate among the states this machine offers? None if unknown."""
     if not IS_WINDOWS:

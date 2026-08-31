@@ -330,6 +330,106 @@ sysmon.hibernation_enabled = real_hibernation
 
 check("hibernation_enabled is Windows-only", sysmon.hibernation_enabled() is None)
 
+# --- Wake-on-LAN --------------------------------------------------------------
+
+check("a colon MAC normalizes", sysmon.normalize_mac("A1:B2:C3:D4:E5:F6") == "a1b2c3d4e5f6",
+      sysmon.normalize_mac("A1:B2:C3:D4:E5:F6"))
+check("a dashed MAC normalizes", sysmon.normalize_mac("a1-b2-c3-d4-e5-f6") == "a1b2c3d4e5f6")
+check("bare hex normalizes", sysmon.normalize_mac("A1B2C3D4E5F6") == "a1b2c3d4e5f6")
+check("Cisco dotted notation normalizes", sysmon.normalize_mac("a1b2.c3d4.e5f6") == "a1b2c3d4e5f6")
+check("spaces around a MAC are ignored", sysmon.normalize_mac("  a1:b2:c3:d4:e5:f6 ") == "a1b2c3d4e5f6")
+check("a short MAC is rejected", sysmon.normalize_mac("a1:b2:c3") is None)
+check("a long MAC is rejected", sysmon.normalize_mac("a1:b2:c3:d4:e5:f6:07") is None)
+check("non-hex characters are rejected", sysmon.normalize_mac("zz:b2:c3:d4:e5:f6") is None)
+check("an empty MAC is rejected", sysmon.normalize_mac("") is None)
+
+packet = sysmon.magic_packet("A1:B2:C3:D4:E5:F6")
+check("the packet is 102 bytes", packet is not None and len(packet) == 102, packet and len(packet))
+check("it opens with six 0xFF bytes", packet[:6] == b"\xff" * 6, packet[:6])
+check("the MAC then repeats sixteen times",
+      packet[6:] == bytes.fromhex("a1b2c3d4e5f6") * 16)
+check("a bad MAC produces no packet", sysmon.magic_packet("not a mac") is None)
+
+
+class _FakeSocket:
+    """Stands in for a UDP socket and records what was sent where."""
+
+    def __init__(self, sends: list, fail_ports: tuple[int, ...] = ()) -> None:
+        self.sends = sends
+        self.fail_ports = fail_ports
+        self.broadcast = False
+        self.closed = False
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.closed = True
+        return False
+
+    def setsockopt(self, level, option, value):
+        if option == sysmon.socket.SO_BROADCAST and value:
+            self.broadcast = True
+
+    def sendto(self, data, addr):
+        if addr[1] in self.fail_ports:
+            raise OSError("network is unreachable")
+        self.sends.append((data, addr))
+
+
+real_socket = sysmon.socket.socket
+sends: list = []
+made: list[_FakeSocket] = []
+
+
+def _socket_factory(fail_ports=()):
+    def factory(family, kind):
+        sock = _FakeSocket(sends, fail_ports)
+        made.append(sock)
+        return sock
+    return factory
+
+
+sysmon.socket.socket = _socket_factory()
+okay, msg = sysmon.wake_on_lan("A1:B2:C3:D4:E5:F6", "192.168.1.255")
+check("a wake packet is sent", okay, msg)
+check("it goes to both ports", sorted(addr[1] for _, addr in sends) == [7, 9], sends)
+check("it goes to the broadcast address given",
+      all(addr[0] == "192.168.1.255" for _, addr in sends), sends)
+check("every packet is the magic packet",
+      all(data == packet for data, _ in sends), len(sends))
+check("broadcast was enabled on every socket", all(s.broadcast for s in made), made)
+check("every socket was closed", all(s.closed for s in made), made)
+check("the reply names the machine woken", "a1b2c3d4e5f6" in msg, msg)
+check("the reply says it only works on the same network", "same network" in msg, msg)
+
+sends.clear()
+made.clear()
+sysmon.socket.socket = _socket_factory(fail_ports=(7,))
+okay, msg = sysmon.wake_on_lan("a1b2c3d4e5f6")
+check("one working port is enough", okay, msg)
+check("the working port still got the packet", [addr[1] for _, addr in sends] == [9], sends)
+check("the reply names only the port that worked", "port 9" in msg, msg)
+check("it defaults to the whole-network broadcast",
+      all(addr[0] == "255.255.255.255" for _, addr in sends), sends)
+
+sends.clear()
+made.clear()
+sysmon.socket.socket = _socket_factory(fail_ports=(7, 9))
+okay, msg = sysmon.wake_on_lan("a1b2c3d4e5f6")
+check("no reachable port is reported as a failure", not okay, msg)
+check("the failure explains itself", "Could not send" in msg, msg)
+check("nothing was sent", sends == [], sends)
+
+sends.clear()
+made.clear()
+okay, msg = sysmon.wake_on_lan("hello")
+check("a bad MAC never opens a socket", not okay and made == [], (okay, made))
+check("a bad MAC is explained rather than dropped", "not a MAC address" in msg, msg)
+check("the explanation shows the expected shape", "A1:B2:C3:D4:E5:F6" in msg, msg)
+
+sysmon.socket.socket = real_socket
+
 print()
 if failures:
     print(f"{len(failures)} check(s) FAILED: {failures}")

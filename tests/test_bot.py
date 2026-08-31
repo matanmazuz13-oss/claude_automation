@@ -401,6 +401,7 @@ push(555, "/help")
 snap = wait_for(lambda s: any("/screenshot" in t for t in texts(s)))
 help_text = next((t for t in texts(snap) if "/screenshot" in t), "")
 check("/help lists the watch commands", all(c in help_text for c in ("/screenshot", "/sys", "/ps")))
+check("/help lists /wake", "/wake" in help_text)
 check("/help fits in one message", 0 < len(help_text) < 4000, len(help_text))
 
 push(555, "/sys")
@@ -655,6 +656,44 @@ mark = len(sent)
 push(555, "/sleep now")
 snap = wait_for(lambda s: any("Going to sleep" in t for t in texts(s[mark:])), timeout=20)
 check("/sleep now actually sleeps", slept == [1], slept)
+
+# --- /wake, the one command meant for a machine that is not this one ---------
+
+woken: list[tuple[str, str]] = []
+bot.sysmon.wake_on_lan = lambda mac, broadcast: (
+    woken.append((mac, broadcast)),
+    (True, f"Wake packet sent to {mac}."),
+)[1]
+
+real_wol_mac = bot.WOL_MAC
+real_wol_broadcast = bot.WOL_BROADCAST
+bot.WOL_MAC = ""
+bot.WOL_BROADCAST = "192.168.1.255"
+
+mark = len(sent)
+push(555, "/wake A1:B2:C3:D4:E5:F6")
+snap = wait_for(lambda s: any("Wake packet sent" in t for t in texts(s[mark:])), timeout=20)
+check("/wake sends to the MAC given", woken == [("A1:B2:C3:D4:E5:F6", "192.168.1.255")], woken)
+
+woken.clear()
+bot.WOL_MAC = "11:22:33:44:55:66"
+mark = len(sent)
+push(555, "/wake")
+snap = wait_for(lambda s: any("Wake packet sent" in t for t in texts(s[mark:])), timeout=20)
+check("/wake alone falls back to WOL_MAC", woken == [("11:22:33:44:55:66", "192.168.1.255")], woken)
+
+woken.clear()
+bot.WOL_MAC = ""
+mark = len(sent)
+push(555, "/wake")
+snap = wait_for(lambda s: any("Usage: /wake" in t for t in texts(s[mark:])), timeout=20)
+check("/wake with nothing configured explains itself", woken == [], woken)
+check("the usage names the setting to fill in", any("WOL_MAC" in t for t in texts(snap[mark:])))
+check("the usage says a sleeping machine cannot wake itself",
+      any("cannot wake itself" in t for t in texts(snap[mark:])))
+
+bot.WOL_MAC = real_wol_mac
+bot.WOL_BROADCAST = real_wol_broadcast
 
 bot.sysmon.list_windows = lambda limit=20: "chrome  |  GitHub\nspotify  |  Sicko Mode"
 mark = len(sent)
