@@ -288,6 +288,34 @@ finally:
     sys.stdout = real_stdout
 check("--check rejects an empty allowlist", check_code == 1, captured.getvalue()[-400:])
 
+# --commands re-registers the menu after an update and touches nothing else.
+wiz.ENV_PATH.write_text(
+    wiz.render_env("8123456789:AAtestTokenForTheWizard", "424242", str(work), "acceptEdits")
+)
+before = wiz.ENV_PATH.read_text()
+mark = len(calls)
+captured = io.StringIO()
+sys.stdout = captured
+try:
+    sys.argv = ["setup.py", "--commands"]
+    menu_code = wiz.main()
+finally:
+    sys.stdout = real_stdout
+menu_calls = [m for m, _ in calls[mark:]]
+check("--commands succeeds", menu_code == 0, captured.getvalue()[-400:])
+check("--commands re-registers the menu", menu_calls == ["setMyCommands"], menu_calls)
+check("--commands leaves .env alone", wiz.ENV_PATH.read_text() == before)
+
+wiz.ENV_PATH.write_text("WORK_DIR=" + str(work) + "\n")
+captured = io.StringIO()
+sys.stdout = captured
+try:
+    menu_code = wiz.main()
+finally:
+    sys.stdout = real_stdout
+check("--commands without a token fails rather than guessing", menu_code == 1,
+      captured.getvalue()[-300:])
+
 # An empty paste must say so and re-prompt, not silently loop - "nothing
 # happens" is exactly what a hidden prompt looks like when it is working.
 import io as _io

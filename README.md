@@ -284,6 +284,7 @@ ALLOWED_TOOLS=Read Glob Grep Bash(ls *) Bash(cat *) Bash(df *) Bash(ps *) Bash(g
 
 ```bash
 python3 setup.py --check          # בודק את ההתקנה שלך בפועל
+python3 setup.py --commands       # מרענן את תפריט ה-/ אחרי עדכון
 
 python3 tests/test_bot.py         # לוגיקת הבוט מקצה לקצה
 python3 tests/test_sysmon.py      # צילום מסך ומצב המערכת

@@ -717,9 +717,26 @@ def run_check() -> int:
 # --------------------------------------------------------------------------
 
 
+def run_menu_refresh() -> int:
+    """Re-register the / menu after an update, without the rest of the wizard."""
+    heading("Refreshing the command menu")
+    token = read_existing_env().get("TELEGRAM_BOT_TOKEN", "")
+    if not token:
+        bad("No TELEGRAM_BOT_TOKEN in .env - run the setup first.")
+        return 1
+    register_commands(token)
+    info("Close and reopen the chat in Telegram if the / menu still looks old.")
+    return 0
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Set up the Telegram -> Claude Code bridge.")
     parser.add_argument("--check", action="store_true", help="verify without changing anything")
+    parser.add_argument(
+        "--commands",
+        action="store_true",
+        help="re-register the / menu after an update, changing nothing else",
+    )
     parser.add_argument(
         "--visible-token",
         action="store_true",
@@ -736,6 +753,8 @@ def main() -> int:
 
     if args.check:
         return run_check()
+    if args.commands:
+        return run_menu_refresh()
 
     heading("Step 0 - Requirements")
     if not check_python():
@@ -769,6 +788,7 @@ def main() -> int:
     print(f"  Start the bot now with:   {runner} telegram_claude_bot.py")
     print("  Then message your bot in Telegram. Try /sys or /screenshot.")
     print(f"  Re-check anything later:  {runner} setup.py --check")
+    print(f"  Refresh the / menu:       {runner} setup.py --commands")
     print()
     warn("The machine must be awake to receive tasks - turn off sleep mode.")
     print()
