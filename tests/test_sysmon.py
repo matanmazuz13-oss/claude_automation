@@ -430,6 +430,56 @@ check("the explanation shows the expected shape", "A1:B2:C3:D4:E5:F6" in msg, ms
 
 sysmon.socket.socket = real_socket
 
+
+# --- waking on an alarm this machine sets itself ------------------------------
+
+check("a timer is refused on a platform that cannot do it",
+      sysmon.arm_wake_timer(60)[0] is False or sysmon.IS_WINDOWS)
+check("the refusal names the limitation",
+      sysmon.IS_WINDOWS or "Windows" in sysmon.arm_wake_timer(60)[1],
+      sysmon.arm_wake_timer(60)[1])
+check("a nonsense interval is refused before anything else",
+      sysmon.arm_wake_timer(0) == (False, "A wake timer needs a positive number of seconds."),
+      sysmon.arm_wake_timer(0))
+check("cancelling an alarm nobody set is harmless", sysmon.cancel_wake_timer() is False)
+
+check("wake timer policy is unknown off Windows",
+      sysmon.IS_WINDOWS or sysmon.wake_timers_allowed() is None)
+
+real_run = sysmon._run
+real_is_win_wt = sysmon.IS_WINDOWS
+sysmon.IS_WINDOWS = True
+
+sysmon._run = lambda cmd, timeout=15: (0, "Current AC Power Setting Index: 0x00000001", "")
+check("an enabled wake timer reads as allowed", sysmon.wake_timers_allowed() is True)
+
+sysmon._run = lambda cmd, timeout=15: (0, "Current AC Power Setting Index: 0x00000000", "")
+check("a disabled wake timer reads as blocked", sysmon.wake_timers_allowed() is False)
+
+# 2 means "important wake timers only", which a plain waitable timer is not.
+sysmon._run = lambda cmd, timeout=15: (0, "Current AC Power Setting Index: 0x00000002", "")
+check("important-only also counts as blocked", sysmon.wake_timers_allowed() is False)
+
+sysmon._run = lambda cmd, timeout=15: (1, "", "boom")
+check("a failed query is unknown, not a no", sysmon.wake_timers_allowed() is None)
+
+sysmon._run = lambda cmd, timeout=15: (0, "nothing that looks like a setting", "")
+check("unparseable output is unknown too", sysmon.wake_timers_allowed() is None)
+
+queried: list[list[str]] = []
+sysmon._run = lambda cmd, timeout=15: (queried.append(cmd), (0, "Current AC Power Setting Index: 0x00000001", ""))[1]
+sysmon.wake_timers_allowed()
+check("it asks powercfg about the current scheme",
+      queried and queried[0][:3] == ["powercfg", "/query", "SCHEME_CURRENT"], queried)
+
+sysmon._run = real_run
+sysmon.IS_WINDOWS = real_is_win_wt
+
+check("the fix text points at the setting to change",
+      "Allow wake timers" in sysmon.WAKE_TIMERS_FIX, sysmon.WAKE_TIMERS_FIX)
+check("the fix text also gives a command to run",
+      "powercfg /setacvalueindex" in sysmon.WAKE_TIMERS_FIX)
+
 print()
 if failures:
     print(f"{len(failures)} check(s) FAILED: {failures}")

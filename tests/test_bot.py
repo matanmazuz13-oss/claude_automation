@@ -402,6 +402,7 @@ snap = wait_for(lambda s: any("/screenshot" in t for t in texts(s)))
 help_text = next((t for t in texts(snap) if "/screenshot" in t), "")
 check("/help lists the watch commands", all(c in help_text for c in ("/screenshot", "/sys", "/ps")))
 check("/help lists /wake", "/wake" in help_text)
+check("/help lists /cycle", "/cycle" in help_text)
 check("/help fits in one message", 0 < len(help_text) < 4000, len(help_text))
 
 push(555, "/sys")
@@ -694,6 +695,266 @@ check("the usage says a sleeping machine cannot wake itself",
 
 bot.WOL_MAC = real_wol_mac
 bot.WOL_BROADCAST = real_wol_broadcast
+
+# --- /cycle: asleep nearly always, awake often enough to hear you ------------
+
+armed: list[int] = []
+slept_again: list[int] = []
+cancelled: list[int] = []
+bot.sysmon.arm_wake_timer = lambda seconds: (
+    armed.append(seconds), (True, f"The machine will wake itself in {seconds}s.")
+)[1]
+bot.sysmon.cancel_wake_timer = lambda: (cancelled.append(1), True)[1]
+bot.sysmon.wake_timers_allowed = lambda: True
+bot.sysmon.sleep_now = lambda: (slept_again.append(1), (True, "Going to sleep."))[1]
+
+
+def start_cycle(minutes: int) -> None:
+    """Start a cycle and wait until it has really armed and slept.
+
+    do_cycle answers before it sleeps, on purpose, so the reply arriving is
+    not proof that the alarm was set.
+    """
+    armed.clear()
+    slept_again.clear()
+    push(555, f"/cycle {minutes}")
+    wait_for(lambda s: bot.cycle_state() == minutes and armed and slept_again, timeout=20)
+
+
+mark = len(sent)
+push(555, "/cycle")
+snap = wait_for(lambda s: any("Usage:" in t for t in texts(s[mark:])), timeout=20)
+check("/cycle alone explains itself when off", bot.cycle_state() is None)
+
+mark = len(sent)
+push(555, "/cycle 2")
+snap = wait_for(lambda s: any("Pick between" in t for t in texts(s[mark:])), timeout=20)
+check("an interval under the floor is refused", bot.cycle_state() is None, bot.cycle_state())
+check("nothing slept on a refused interval", slept_again == [], slept_again)
+
+mark = len(sent)
+push(555, "/cycle every hour")
+snap = wait_for(lambda s: any("Usage:" in t for t in texts(s[mark:])), timeout=20)
+check("words are not an interval", bot.cycle_state() is None)
+
+mark = len(sent)
+start_cycle(30)
+snap = wait_for(lambda s: any("Going to sleep" in t for t in texts(s[mark:])), timeout=20)
+check("/cycle 30 starts the cycle", bot.cycle_state() == 30, bot.cycle_state())
+check("the alarm is set for the interval", armed == [30 * 60], armed)
+check("the machine then sleeps", slept_again == [1], slept_again)
+check("the promise is made before sleeping, not after",
+      any("within 30 minutes" in t for t in texts(snap[mark:])))
+
+mark = len(sent)
+push(555, "/cycle")
+snap = wait_for(lambda s: any("Waking every 30" in t for t in texts(s[mark:])), timeout=20)
+check("/cycle reports the running interval", bot.cycle_state() == 30)
+
+# A tick that nobody used: settle, then straight back to sleep.
+armed.clear()
+slept_again.clear()
+real_settle = bot.CYCLE_SETTLE_SECONDS
+bot.CYCLE_SETTLE_SECONDS = 0
+bot.begin_cycle_tick()
+check("a quiet tick is due to sleep again", bot.cycle_due())
+okay, _ = bot.cycle_sleep()
+check("the quiet tick re-arms and sleeps", okay and armed == [30 * 60] and slept_again == [1],
+      (armed, slept_again))
+check("a tick that already slept is not due again", not bot.cycle_due())
+
+# A tick you actually used: the message keeps it up.
+holds.clear()
+bot.begin_cycle_tick()
+bot.note_activity()
+check("a message cancels the countdown", not bot.cycle_due())
+check("a message starts the forty minute hold", bot._grace_until is not None)
+bot.cancel_wake_grace()
+
+# Work in progress postpones sleeping, however quiet the chat is.
+bot.CYCLE_SETTLE_SECONDS = 0
+bot.begin_cycle_tick()
+
+
+class _BusyWorker:
+    current = "still rendering"
+    queue = __import__("queue").Queue()
+
+
+bot.workers["busy-test"] = _BusyWorker()
+check("a running job holds the machine up", not bot.cycle_due())
+del bot.workers["busy-test"]
+check("once it finishes the tick sleeps", bot.cycle_due())
+bot.CYCLE_SETTLE_SECONDS = real_settle
+
+# An alarm that cannot be set must never be followed by a sleep - that would
+# be a machine you cannot reach again.
+armed.clear()
+slept_again.clear()
+bot.sysmon.arm_wake_timer = lambda seconds: (False, "Could not set the wake timer (error 5).")
+okay, problem = bot.cycle_sleep()
+check("a failed alarm cancels the cycle", not okay and bot.cycle_state() is None, bot.cycle_state())
+check("a failed alarm never sleeps", slept_again == [], slept_again)
+check("the failure says why it stayed up", "unreachable" in problem, problem)
+bot.sysmon.arm_wake_timer = lambda seconds: (
+    armed.append(seconds), (True, f"The machine will wake itself in {seconds}s.")
+)[1]
+
+# /awake on and the cycle contradict each other; the newer word wins.
+start_cycle(45)
+mark = len(sent)
+push(555, "/awake on")
+snap = wait_for(lambda s: len(texts(s[mark:])) > 0, timeout=20)
+check("/awake on stops the cycle", bot.cycle_state() is None, bot.cycle_state())
+check("and says so", any("wake cycle is off" in t for t in texts(snap[mark:])),
+      texts(snap[mark:]))
+
+# /sleep now during a cycle means "until the next alarm", not forever.
+armed.clear()
+slept_again.clear()
+start_cycle(20)
+armed.clear()
+slept_again.clear()
+mark = len(sent)
+push(555, "/sleep now")
+snap = wait_for(lambda s: any("Back to sleep" in t for t in texts(s[mark:])), timeout=20)
+check("/sleep now keeps the cycle alive", bot.cycle_state() == 20, bot.cycle_state())
+check("and sets the next alarm", armed == [20 * 60], armed)
+check("it says when it will be back", any("within 20 minutes" in t for t in texts(snap[mark:])))
+
+cancelled.clear()
+mark = len(sent)
+push(555, "/cycle off")
+snap = wait_for(lambda s: any("Wake cycle off" in t for t in texts(s[mark:])), timeout=20)
+check("/cycle off stops it", bot.cycle_state() is None)
+check("/cycle off drops the alarm too", cancelled and cancelled[-1] == 1, cancelled)
+
+mark = len(sent)
+push(555, "/cycle off")
+snap = wait_for(lambda s: any("was not running" in t for t in texts(s[mark:])), timeout=20)
+check("stopping twice is not an error", bot.cycle_state() is None)
+
+# Windows ignoring wake timers makes the whole thing a trap, so refuse early.
+bot.sysmon.wake_timers_allowed = lambda: False
+bot.sysmon.WAKE_TIMERS_FIX = "Windows is set to ignore wake timers. Allow wake timers > Enable."
+slept_again.clear()
+mark = len(sent)
+push(555, "/cycle 30")
+snap = wait_for(lambda s: any("ignore wake timers" in t for t in texts(s[mark:])), timeout=20)
+check("a machine that ignores alarms never gets put to sleep", slept_again == [], slept_again)
+check("and the cycle does not start", bot.cycle_state() is None, bot.cycle_state())
+bot.sysmon.wake_timers_allowed = lambda: True
+bot.stop_cycle()
+
+# A wake is only "ours" if it landed near the alarm we set. Someone pressing a
+# key gets the normal wake notice, not a silent two-minute visit.
+armed.clear()
+slept_again.clear()
+start_cycle(30)
+check("arming records when the alarm was set", bot._cycle_armed_at is not None)
+check("a wake right after sleeping is not the alarm", not bot.woke_on_our_alarm())
+
+bot._cycle_armed_at = time.time() - 30 * 60
+check("a wake at the interval is the alarm", bot.woke_on_our_alarm())
+bot._cycle_armed_at = time.time() - 5 * 60
+check("a wake a sixth of the way in is somebody else", not bot.woke_on_our_alarm())
+check("with no cycle running no wake is ours",
+      (bot.stop_cycle(), not bot.woke_on_our_alarm())[1])
+
+# The forty minute hold must never expire into a sleep with no alarm behind it.
+armed.clear()
+slept_again.clear()
+start_cycle(25)
+armed.clear()
+slept_again.clear()
+bot.start_wake_grace()
+bot._grace_until = time.time() - 1
+check("the expiring hold re-arms rather than just letting go",
+      bot.expire_wake_grace() and bot.cycle_sleep()[0] and armed == [25 * 60],
+      (armed, slept_again))
+check("and the machine is asleep again", slept_again == [1], slept_again)
+bot.stop_cycle()
+bot.cancel_wake_grace()
+
+# --- one round of the background loop, driven by hand ------------------------
+
+# Watches left over from earlier checks would fire inside the tick and make
+# "said nothing" flaky, so this chat starts the round with none.
+for _chat in list(bot.ALLOWED_CHAT_IDS) + ["555"]:
+    bot.state.update(_chat, watches=[])
+
+bot.stop_cycle()
+bot.cancel_wake_grace()
+armed.clear()
+slept_again.clear()
+
+mark = len(sent)
+bot.watch_tick(gap=5)
+check("a normal round says nothing", texts(sent[mark:]) == [], texts(sent[mark:]))
+
+mark = len(sent)
+bot.watch_tick(gap=bot.WAKE_GAP + 60)
+snap = list(sent)
+check("a wake with no cycle is announced", any("just woke up" in t for t in texts(snap[mark:])),
+      texts(snap[mark:]))
+check("and the machine is held awake", bot._grace_until is not None)
+bot.cancel_wake_grace()
+
+# The same wake, but on our own alarm: nothing said, and it goes back down.
+start_cycle(30)
+bot._cycle_armed_at = time.time() - 30 * 60
+armed.clear()
+slept_again.clear()
+real_settle2 = bot.CYCLE_SETTLE_SECONDS
+bot.CYCLE_SETTLE_SECONDS = 0
+
+mark = len(sent)
+bot.watch_tick(gap=bot.WAKE_GAP + 60)
+check("a tick on our own alarm is silent", texts(sent[mark:]) == [], texts(sent[mark:]))
+check("a silent tick does not announce a wake", bot.cycle_state() == 30)
+
+mark = len(sent)
+bot.watch_tick(gap=5)
+check("the quiet tick puts it back to sleep", slept_again == [1], slept_again)
+check("with the next alarm already set", armed == [30 * 60], armed)
+check("and still says nothing", texts(sent[mark:]) == [], texts(sent[mark:]))
+
+# Somebody woke the machine by hand while the cycle was running.
+bot._cycle_armed_at = time.time() - 60
+armed.clear()
+slept_again.clear()
+mark = len(sent)
+bot.watch_tick(gap=bot.WAKE_GAP + 60)
+check("a wake that is not ours is announced",
+      any("just woke up" in t for t in texts(sent[mark:])), texts(sent[mark:]))
+check("a wake that is not ours does not sleep straight back", slept_again == [], slept_again)
+check("it is held awake instead", bot._grace_until is not None)
+
+# ...and when that hold runs out, the cycle takes over rather than stranding it.
+bot._grace_until = time.time() - 1
+armed.clear()
+slept_again.clear()
+mark = len(sent)
+bot.watch_tick(gap=5)
+check("the expiring hold hands back to the cycle", slept_again == [1], slept_again)
+check("re-arming the alarm as it goes", armed == [30 * 60], armed)
+check("and it says when it will be back",
+      any("within 30 minutes" in t for t in texts(sent[mark:])), texts(sent[mark:]))
+
+# The same expiry with no cycle running is the old goodbye.
+bot.stop_cycle()
+bot.start_wake_grace()
+bot._grace_until = time.time() - 1
+slept_again.clear()
+mark = len(sent)
+bot.watch_tick(gap=5)
+check("with no cycle the hold just lets go",
+      any("letting it sleep again" in t for t in texts(sent[mark:])), texts(sent[mark:]))
+check("and nothing is forced to sleep", slept_again == [], slept_again)
+
+bot.CYCLE_SETTLE_SECONDS = real_settle2
+bot.stop_cycle()
+bot.cancel_wake_grace()
 
 bot.sysmon.list_windows = lambda limit=20: "chrome  |  GitHub\nspotify  |  Sicko Mode"
 mark = len(sent)

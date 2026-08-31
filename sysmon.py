@@ -1036,3 +1036,108 @@ def sleep_now() -> tuple[bool, str]:
     if code != 0:
         return False, f"Could not sleep: {err[:200]}"
     return True, "Going to sleep. I cannot answer again until you wake it yourself."
+
+
+# --------------------------------------------------------------------------
+# Waking on a timer: the machine as its own alarm clock
+# --------------------------------------------------------------------------
+
+# The sleep and wake settings live under these two GUIDs. powercfg has no
+# friendly alias for the wake-timer switch, so the raw ones it is.
+_SUB_SLEEP = "238c9fa8-0aad-41ed-83f4-97be242c8f20"
+_ALLOW_WAKE_TIMERS = "bd3b718a-0680-4d9d-8ab2-e1d2b4ac806d"
+
+# Held so the timer is not closed the moment the arming call returns - a
+# closed handle is a cancelled alarm.
+_wake_timer_handle: int | None = None
+
+
+def wake_timers_allowed() -> bool | None:
+    """Is the machine allowed to wake itself on a timer? None if unknown.
+
+    Windows ignores wake timers entirely when this is off, so an alarm that
+    was set perfectly still never fires.
+    """
+    if not IS_WINDOWS:
+        return None
+    code, out, _ = _run(
+        ["powercfg", "/query", "SCHEME_CURRENT", _SUB_SLEEP, _ALLOW_WAKE_TIMERS]
+    )
+    if code != 0 or not out:
+        return None
+    match = re.search(r"Current AC Power Setting Index:\s*(0x[0-9a-fA-F]+)", out)
+    if not match:
+        return None
+    # 0 is off, 1 is on, 2 is "important wake timers only" - which still lets
+    # a scheduled task through but not a plain waitable timer.
+    return int(match.group(1), 16) == 1
+
+
+WAKE_TIMERS_FIX = (
+    "Windows is set to ignore wake timers, so the machine will not get up on "
+    "its own.\nTurn it on: Control Panel > Power Options > Change plan settings "
+    "> Change advanced power settings > Sleep > Allow wake timers > Enable.\n"
+    "Or run this in PowerShell:\n"
+    f"powercfg /setacvalueindex SCHEME_CURRENT {_SUB_SLEEP} {_ALLOW_WAKE_TIMERS} 1\n"
+    "powercfg /setactive SCHEME_CURRENT"
+)
+
+
+def arm_wake_timer(seconds: int) -> tuple[bool, str]:
+    """Ask Windows to resume this machine in `seconds`.
+
+    A waitable timer created with the resume flag wakes the machine from
+    sleep. It belongs to this process, so it disappears if the bot stops -
+    which is what you want: no alarm outlives the thing that set it.
+    """
+    global _wake_timer_handle
+
+    if seconds < 1:
+        return False, "A wake timer needs a positive number of seconds."
+    if not IS_WINDOWS:
+        return False, "Waking on a timer is only wired up for Windows here."
+
+    import ctypes
+
+    cancel_wake_timer()
+    kernel32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
+    kernel32.CreateWaitableTimerW.restype = ctypes.c_void_p
+    kernel32.CreateWaitableTimerW.argtypes = [
+        ctypes.c_void_p, ctypes.c_int, ctypes.c_wchar_p,
+    ]
+    kernel32.SetWaitableTimer.argtypes = [
+        ctypes.c_void_p, ctypes.POINTER(ctypes.c_longlong), ctypes.c_long,
+        ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int,
+    ]
+
+    handle = kernel32.CreateWaitableTimerW(None, True, None)
+    if not handle:
+        return False, f"Could not create the wake timer (error {kernel32.GetLastError()})."
+
+    # Negative means "relative to now", counted in 100-nanosecond ticks.
+    due = ctypes.c_longlong(-int(seconds) * 10_000_000)
+    armed = kernel32.SetWaitableTimer(handle, ctypes.byref(due), 0, None, None, True)
+    if not armed:
+        error = kernel32.GetLastError()
+        kernel32.CloseHandle(ctypes.c_void_p(handle))
+        return False, f"Could not set the wake timer (error {error})."
+
+    _wake_timer_handle = handle
+    note = "" if wake_timers_allowed() is not False else "\n\n" + WAKE_TIMERS_FIX
+    return True, f"The machine will wake itself in {human_duration(seconds)}." + note
+
+
+def cancel_wake_timer() -> bool:
+    """Drop any alarm we set. True if there was one to drop."""
+    global _wake_timer_handle
+    if _wake_timer_handle is None:
+        return False
+
+    import ctypes
+
+    kernel32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
+    handle = ctypes.c_void_p(_wake_timer_handle)
+    kernel32.CancelWaitableTimer(handle)
+    kernel32.CloseHandle(handle)
+    _wake_timer_handle = None
+    return True

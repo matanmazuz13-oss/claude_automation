@@ -748,6 +748,7 @@ Controlling the machine:
 /awake on|off - keep the machine awake so I stay reachable
 /sleep now - put it to sleep (I go quiet until you wake it)
 /wake - send a wake packet to another machine on this network
+/cycle 30 - sleep, but wake every 30 min to check for your messages
 /clip - read the clipboard;  /clip <text> - set it
 
 Telling you first:
@@ -903,6 +904,8 @@ def handle_command(chat_id: str, text: str) -> bool:
         spawn(lambda: do_sleep(chat_id, arg))
     elif cmd == "wake":
         spawn(lambda: do_wake(chat_id, arg))
+    elif cmd == "cycle":
+        spawn(lambda: do_cycle(chat_id, arg))
     elif cmd == "watch":
         do_watch(chat_id, arg)
     elif cmd in ("watches", "watching"):
@@ -981,9 +984,13 @@ def do_awake(chat_id: str, arg: str) -> None:
     # Either answer ends the countdown: "on" makes the hold open-ended, and
     # "off" means let it sleep now rather than in forty minutes.
     cancel_wake_grace()
+    # "Stay awake" and "keep dropping back to sleep" cannot both be true.
+    cycle_was_on = stop_cycle() if choice == "on" else False
     okay, message = sysmon.keep_awake(choice == "on")
     if okay and choice == "on":
         message = "Staying awake for as long as you want now - no countdown."
+        if cycle_was_on:
+            message += "\nThe wake cycle is off - it would have put you back to sleep."
     send_message(chat_id, message)
 
 
@@ -1012,6 +1019,17 @@ def do_sleep(chat_id: str, arg: str) -> None:
             "until you wake it yourself.\n\nSend /sleep now if that is what you want.",
         )
         return
+
+    # With a cycle running, "sleep" means "back to sleep until the next
+    # alarm", not "sleep until someone walks over to the machine".
+    if cycle_state() is not None:
+        minutes = cycle_state()
+        send_message(chat_id, f"Back to sleep. I will be up again within {minutes} minutes.")
+        okay, problem = cycle_sleep()
+        if not okay:
+            send_message(chat_id, problem)
+        return
+
     okay, message = sysmon.sleep_now()
     send_message(chat_id, message)
 
@@ -1099,6 +1117,9 @@ def handle_message(message: dict) -> None:
             f"{chat_id}",
         )
         return
+
+    # A message means this is not a quiet tick, so the machine stays up.
+    note_activity()
 
     text = (message.get("text") or message.get("caption") or "").strip()
 
@@ -1190,6 +1211,198 @@ def expire_wake_grace() -> bool:
     return True
 
 
+# --------------------------------------------------------------------------
+# The sleep cycle: asleep nearly always, awake often enough to hear you
+# --------------------------------------------------------------------------
+
+# Wake-on-LAN needs a second machine at home to send the packet. This needs
+# nothing: the machine sets its own alarm before sleeping, gets up, looks for
+# a message, and lies back down if there is none. The cost is latency - you
+# wait at most one interval - and a minute of power per interval.
+
+CYCLE_MIN_MINUTES = 5
+CYCLE_MAX_MINUTES = 12 * 60
+CYCLE_SETTLE_SECONDS = 120   # how long each quiet tick stays up before sleeping
+
+_cycle_lock = threading.Lock()
+_cycle_minutes: int | None = None
+_cycle_resleep_at: float | None = None
+_cycle_armed_at: float | None = None
+
+
+def cycle_state() -> int | None:
+    """The interval in minutes, or None when the cycle is off."""
+    with _cycle_lock:
+        return _cycle_minutes
+
+
+def stop_cycle() -> bool:
+    """Stop waking on a timer. True if it was running."""
+    global _cycle_minutes, _cycle_resleep_at, _cycle_armed_at
+    with _cycle_lock:
+        was_running = _cycle_minutes is not None
+        _cycle_minutes = None
+        _cycle_resleep_at = None
+        _cycle_armed_at = None
+    sysmon.cancel_wake_timer()
+    return was_running
+
+
+def note_activity() -> None:
+    """You spoke, so this tick is not a quiet one - stay up and deal with it."""
+    global _cycle_resleep_at
+    with _cycle_lock:
+        was_settling = _cycle_resleep_at is not None
+        _cycle_resleep_at = None
+    if was_settling:
+        start_wake_grace()
+
+
+def woke_on_our_alarm() -> bool:
+    """Did the alarm get us up, or did somebody wake the machine?
+
+    A wake far earlier than the interval was not ours - most likely a person
+    is standing at the machine, and sliding it back to sleep two minutes
+    later with no explanation would be rude.
+    """
+    with _cycle_lock:
+        minutes, armed_at = _cycle_minutes, _cycle_armed_at
+    if minutes is None or armed_at is None:
+        return False
+    return time.time() - armed_at >= minutes * 60 * 0.6
+
+
+def begin_cycle_tick() -> None:
+    """The machine just got up on its own alarm. Wait a little for a message."""
+    global _cycle_resleep_at
+    sysmon.keep_awake(True)
+    with _cycle_lock:
+        _cycle_resleep_at = time.time() + CYCLE_SETTLE_SECONDS
+
+
+def anything_running() -> bool:
+    with workers_lock:
+        current = list(workers.values())
+    return any(w.current is not None or not w.queue.empty() for w in current)
+
+
+def cycle_due() -> bool:
+    """Is this tick over with nothing to show for it? Work postpones sleep."""
+    global _cycle_resleep_at
+    with _cycle_lock:
+        if _cycle_minutes is None or _cycle_resleep_at is None:
+            return False
+        if time.time() < _cycle_resleep_at:
+            return False
+    if anything_running():
+        with _cycle_lock:
+            _cycle_resleep_at = time.time() + CYCLE_SETTLE_SECONDS
+        return False
+    with _cycle_lock:
+        _cycle_resleep_at = None
+    return True
+
+
+def cycle_sleep() -> tuple[bool, str]:
+    """Set the next alarm, then drop the machine back to sleep."""
+    minutes = cycle_state()
+    if minutes is None:
+        return False, "The wake cycle is not running."
+
+    armed, message = sysmon.arm_wake_timer(minutes * 60)
+    if not armed:
+        # Sleeping now would mean sleeping with no way back, so do not.
+        stop_cycle()
+        return False, (
+            f"{message}\nStaying awake instead - sleeping with no alarm set would "
+            "leave the machine unreachable."
+        )
+
+    cancel_wake_grace()
+    sysmon.keep_awake(False)
+    slept, sleep_message = sysmon.sleep_now()
+    if not slept:
+        stop_cycle()
+        return False, sleep_message
+    global _cycle_armed_at
+    with _cycle_lock:
+        _cycle_armed_at = time.time()
+    return True, message
+
+
+CYCLE_USAGE = (
+    "Usage:\n"
+    "/cycle 30      sleep now, wake every 30 minutes to check for messages\n"
+    "/cycle off     stop, and stay awake\n\n"
+    f"The interval can be {CYCLE_MIN_MINUTES} to {CYCLE_MAX_MINUTES} minutes. "
+    "You wait at most one interval for an answer, and the machine is only up "
+    f"about {CYCLE_SETTLE_SECONDS // 60} minutes of each one."
+)
+
+
+def do_cycle(chat_id: str, arg: str) -> None:
+    global _cycle_minutes
+    choice = arg.strip().lower()
+
+    if choice in ("off", "stop", "0"):
+        send_message(
+            chat_id,
+            "Wake cycle off. The machine stays up now and sleeps on its normal "
+            "idle timer."
+            if stop_cycle()
+            else "The wake cycle was not running.",
+        )
+        return
+
+    if not choice:
+        minutes = cycle_state()
+        send_message(
+            chat_id,
+            f"Waking every {minutes} minutes to check for messages.\n"
+            "Send /cycle off to stop."
+            if minutes is not None
+            else CYCLE_USAGE,
+        )
+        return
+
+    if not choice.isdigit():
+        send_message(chat_id, CYCLE_USAGE)
+        return
+
+    minutes = int(choice)
+    if not CYCLE_MIN_MINUTES <= minutes <= CYCLE_MAX_MINUTES:
+        send_message(
+            chat_id,
+            f"Pick between {CYCLE_MIN_MINUTES} and {CYCLE_MAX_MINUTES} minutes.\n"
+            "Shorter than that and the machine spends more time waking than asleep.",
+        )
+        return
+
+    if anything_running():
+        send_message(chat_id, "Something is still running. Let it finish, or /stop it first.")
+        return
+
+    if sysmon.wake_timers_allowed() is False:
+        send_message(chat_id, sysmon.WAKE_TIMERS_FIX)
+        return
+
+    with _cycle_lock:
+        _cycle_minutes = minutes
+
+    # Said before sleeping, not after - once the machine suspends, nothing
+    # else gets sent.
+    send_message(
+        chat_id,
+        f"Going to sleep. I will wake every {minutes} minutes, look for a message "
+        "from you, and go back to sleep if there is none.\n"
+        f"Send me anything and you will have an answer within {minutes} minutes.\n"
+        "Send /cycle off when you want it to stay up.",
+    )
+    okay, problem = cycle_sleep()
+    if not okay:
+        send_message(chat_id, problem)
+
+
 def describe_watch(watch: dict) -> str:
     kind, arg = watch.get("kind"), watch.get("arg")
     return {
@@ -1267,41 +1480,69 @@ def check_watches() -> None:
             state.update(chat_id, watches=watches)
 
 
+def watch_tick(gap: float) -> None:
+    """One round of the background loop, given how long since the last one."""
+    # The clock jumping far further than we slept means the machine was
+    # suspended in between - which is the only way to notice a wake, since
+    # the process itself is never restarted by one.
+    if gap > WAKE_GAP and woke_on_our_alarm():
+        # An alarm we set ourselves. Say nothing - the whole point is that
+        # most of these ticks are nobody's business.
+        begin_cycle_tick()
+    elif gap > WAKE_GAP:
+        start_wake_grace()
+        minutes = WAKE_GRACE_SECONDS // 60
+        announce(
+            f"The machine just woke up (asleep for {sysmon.human_duration(gap)}).\n"
+            f"I am holding it awake for {minutes} minutes so you have time to "
+            "reply.\nSend /awake on if you want it up for the rest of the day."
+        )
+
+    if expire_wake_grace():
+        minutes = cycle_state()
+        if minutes is None:
+            announce(
+                f"That was the {WAKE_GRACE_SECONDS // 60} minutes - letting it "
+                "sleep again.\nWake it and send /awake on if you still need it."
+            )
+        else:
+            # Releasing the hold with a cycle running would drop the machine onto
+            # its idle timer with no alarm set - asleep for good.
+            announce(
+                f"That was the {WAKE_GRACE_SECONDS // 60} minutes - back to sleep. "
+                f"I will be up again within {minutes} minutes."
+            )
+            back_to_sleep()
+
+    if cycle_due():
+        back_to_sleep()
+
+    try:
+        check_watches()
+    except Exception:
+        log.exception("watch check failed")
+
+
+def announce(message: str) -> None:
+    """Say something to everyone allowed to command this bot."""
+    for chat_id in ALLOWED_CHAT_IDS:
+        send_message(chat_id, message)
+
+
+def back_to_sleep() -> None:
+    """Sleep until the next alarm, telling you if that turned out impossible."""
+    okay, problem = cycle_sleep()
+    if not okay:
+        announce(problem)
+
+
 def watcher_loop() -> None:
     last = time.time()
     while True:
         time.sleep(WATCH_INTERVAL)
         now = time.time()
-        gap = now - last
+        watch_tick(now - last)
         last = now
-
-        # The clock jumping far further than we slept means the machine was
-        # suspended in between - which is the only way to notice a wake, since
-        # the process itself is never restarted by one.
-        if gap > WAKE_GAP:
-            start_wake_grace()
-            minutes = WAKE_GRACE_SECONDS // 60
-            for chat_id in ALLOWED_CHAT_IDS:
-                send_message(
-                    chat_id,
-                    f"The machine just woke up (asleep for {sysmon.human_duration(gap)}).\n"
-                    f"I am holding it awake for {minutes} minutes so you have time to "
-                    "reply.\nSend /awake on if you want it up for the rest of the day.",
-                )
-
-        if expire_wake_grace():
-            for chat_id in ALLOWED_CHAT_IDS:
-                send_message(
-                    chat_id,
-                    "That was the "
-                    f"{WAKE_GRACE_SECONDS // 60} minutes - letting it sleep again.\n"
-                    "Wake it and send /awake on if you still need it.",
-                )
-
-        try:
-            check_watches()
-        except Exception:
-            log.exception("watch check failed")
 
 
 WATCH_USAGE = (

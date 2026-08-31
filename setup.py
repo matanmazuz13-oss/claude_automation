@@ -164,6 +164,7 @@ BOT_COMMANDS = [
     ("awake", "Keep the machine awake, or let it sleep"),
     ("sleep", "Put the machine to sleep now"),
     ("wake", "Wake another machine on this network"),
+    ("cycle", "Sleep, waking now and then to check for messages"),
     ("watch", "Tell me when something happens"),
     ("watches", "What is being watched"),
     ("unwatch", "Stop watching something"),
