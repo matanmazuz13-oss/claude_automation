@@ -1278,6 +1278,19 @@ def wake_sources() -> str:
     else:
         parts.append("Wake timers set right now:\n" + timers)
 
+    # powercfg only shows a timer once it is armed, which is usually just
+    # before it fires. The durable answer is which tasks are allowed to wake
+    # the machine at all, and that lives in Task Scheduler.
+    code, out, _ = _powershell(
+        "Get-ScheduledTask | Where-Object { $_.Settings.WakeToRun } | "
+        "ForEach-Object { $_.TaskPath + $_.TaskName }",
+        timeout=60,
+    )
+    tasks = out.strip() if code == 0 else ""
+    parts.append(
+        "Tasks allowed to wake it:\n" + (tasks if tasks else "None.")
+    )
+
     code, out, _ = _run(["powercfg", "/devicequery", "wake_armed"], timeout=20)
     devices = out.strip() if code == 0 else ""
     if devices and "none" not in devices.lower():

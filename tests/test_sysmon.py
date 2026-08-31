@@ -591,7 +591,22 @@ check("it lists the timers still set", "WakeAtEight" in report, report)
 check("and the hardware that may wake it", "HID Keyboard Device" in report, report)
 check("with a word on what that means", "nudge of the desk" in report, report)
 check("it asks powercfg three ways",
-      [c[1] for c in asked] == ["/lastwake", "/waketimers", "/devicequery"], asked)
+      [c[1] for c in asked if c[0] == "powercfg"] == ["/lastwake", "/waketimers", "/devicequery"],
+      asked)
+
+# powercfg only lists a timer once it is armed, which is usually moments
+# before it fires - so a machine that wakes daily can report none right now.
+# The durable answer is which tasks are allowed to wake it at all.
+real_ps_w = sysmon._powershell
+sysmon._powershell = lambda script, timeout=30: (0, "\\WakeAtEight\n\\Microsoft\\Windows\\UpdateOrchestrator\\Reboot", "")
+report = sysmon.wake_sources()
+check("tasks allowed to wake it are listed", "WakeAtEight" in report, report)
+check("including the ones Windows set up itself", "UpdateOrchestrator" in report, report)
+
+sysmon._powershell = lambda script, timeout=30: (0, "", "")
+report = sysmon.wake_sources()
+check("no such tasks reads as none", "Tasks allowed to wake it:\nNone." in report, report)
+sysmon._powershell = real_ps_w
 
 sysmon._run = lambda cmd, timeout=15: (0, "There are no active wake timers in the system.", "")
 report = sysmon.wake_sources()
