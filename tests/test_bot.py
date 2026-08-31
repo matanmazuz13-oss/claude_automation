@@ -18,6 +18,7 @@ import importlib
 import json
 import os
 import pathlib
+import re
 import socket
 import socketserver
 import stat
@@ -101,7 +102,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
         try:
             payload = json.loads(raw)
         except ValueError:
+            # A multipart upload. Keep the size, and pull out the plain-text
+            # fields so checks can look at the caption we attached.
             payload = {"_multipart_bytes": len(raw)}
+            for name, value in re.findall(
+                rb'name="([^"]+)"\r\n\r\n(.*?)\r\n--', raw, re.S
+            ):
+                payload.setdefault(name.decode(), value.decode("utf-8", "replace"))
         with lock:
             sent.append((method, payload))
 
@@ -403,6 +410,7 @@ help_text = next((t for t in texts(snap) if "/screenshot" in t), "")
 check("/help lists the watch commands", all(c in help_text for c in ("/screenshot", "/sys", "/ps")))
 check("/help lists /wake", "/wake" in help_text)
 check("/help lists /cycle", "/cycle" in help_text)
+check("/help lists /shots", "/shots" in help_text)
 check("/help fits in one message", 0 < len(help_text) < 4000, len(help_text))
 
 push(555, "/sys")
@@ -438,6 +446,96 @@ snap = wait_for(lambda s: any("No display found" in t for t in texts(s)), timeou
 check("a failed screenshot explains itself", any("No display found" in t for t in texts(snap)))
 
 bot.sysmon.screenshot = real_screenshot
+
+# --- a picture of the screen after every task --------------------------------
+
+bot.sysmon.screenshot = lambda: (PNG, "")
+bot.CLAUDE_BIN = NORMAL
+
+check("screenshots after tasks are on to begin with", bot.shots_enabled("555"))
+
+mark = len(sent)
+push(555, "tidy the desktop")
+snap = wait_for(lambda s: any(m == "sendPhoto" for m, _ in s[mark:]), timeout=30)
+photos = [p for m, p in snap[mark:] if m == "sendPhoto"]
+check("a finished task sends a photo", len(photos) == 1, len(photos))
+check("the photo says which task it followed",
+      any("tidy the desktop" in str(p.get("caption", "")) for p in photos), photos)
+check("the answer is still sent as well",
+      any("Done. Prompt was" in t for t in texts(snap[mark:])), texts(snap[mark:]))
+
+# The picture matters most when the task did not work.
+bot.CLAUDE_BIN = CRASH
+mark = len(sent)
+push(555, "this will fail")
+snap = wait_for(lambda s: any(m == "sendPhoto" for m, _ in s[mark:]), timeout=30)
+check("a failed task still shows the screen",
+      any(m == "sendPhoto" for m, _ in snap[mark:]))
+bot.CLAUDE_BIN = NORMAL
+
+# A stopped task is not a finished one.
+bot.CLAUDE_BIN = SLOW
+mark = len(sent)
+push(555, "take forever")
+time.sleep(1.5)
+push(555, "/stop")
+snap = wait_for(lambda s: any(t.startswith("Stopped after") for t in texts(s[mark:])), timeout=25)
+check("a stopped task sends no photo",
+      not any(m == "sendPhoto" for m, _ in snap[mark:]),
+      [m for m, _ in snap[mark:]])
+bot.CLAUDE_BIN = NORMAL
+
+mark = len(sent)
+push(555, "/shots off")
+snap = wait_for(lambda s: any("No more screenshots" in t for t in texts(s[mark:])), timeout=20)
+check("/shots off is remembered", not bot.shots_enabled("555"))
+check("and it survives a restart", read_state()["555"]["shots"] is False, read_state()["555"])
+
+mark = len(sent)
+push(555, "do something quiet")
+snap = wait_for(lambda s: any("Done. Prompt was" in t for t in texts(s[mark:])), timeout=30)
+time.sleep(0.4)
+check("no photo once they are off",
+      not any(m == "sendPhoto" for m, _ in sent[mark:]), [m for m, _ in sent[mark:]])
+
+mark = len(sent)
+push(555, "/screenshot")
+snap = wait_for(lambda s: any(m == "sendPhoto" for m, _ in s[mark:]), timeout=30)
+check("/screenshot still works with them off", any(m == "sendPhoto" for m, _ in snap[mark:]))
+
+mark = len(sent)
+push(555, "/shots")
+snap = wait_for(lambda s: any("do not send" in t for t in texts(s[mark:])), timeout=20)
+check("/shots reports the state it is in", not bot.shots_enabled("555"))
+
+mark = len(sent)
+push(555, "/shots maybe")
+snap = wait_for(lambda s: any("Usage: /shots" in t for t in texts(s[mark:])), timeout=20)
+check("/shots takes on or off, nothing else", not bot.shots_enabled("555"))
+
+mark = len(sent)
+push(555, "/shots on")
+snap = wait_for(lambda s: any("after every task" in t for t in texts(s[mark:])), timeout=20)
+check("/shots on turns them back on", bot.shots_enabled("555"))
+
+# A screen that cannot be captured must not attach a complaint to every task.
+bot.sysmon.screenshot = lambda: (None, "No display found.")
+mark = len(sent)
+push(555, "one more task")
+snap = wait_for(lambda s: any("Done. Prompt was" in t for t in texts(s[mark:])), timeout=30)
+time.sleep(0.4)
+check("a failed capture is not announced after every task",
+      not any("No display found" in t for t in texts(sent[mark:])), texts(sent[mark:]))
+check("and nothing is sent in its place",
+      not any(m in ("sendPhoto", "sendDocument") for m, _ in sent[mark:]),
+      [m for m, _ in sent[mark:]])
+
+bot.sysmon.screenshot = lambda: (PNG, "")
+
+# Everything below this line was written before tasks took their own pictures,
+# and a photo landing mid-check would race the reply it is waiting for. The
+# behaviour is covered above; the rest of the file runs with it off.
+bot.state.update("555", shots=False)
 
 # The watch commands must not be reachable from an unauthorized chat.
 mark = len(sent)

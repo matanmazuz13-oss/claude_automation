@@ -256,6 +256,7 @@ names = [c["command"] for c in cmd_payload["commands"]]
 check("command menu includes the watch commands", {"screenshot", "sys", "ps"} <= set(names), names)
 check("command menu includes wake", "wake" in names, names)
 check("command menu includes cycle", "cycle" in names, names)
+check("command menu includes shots", "shots" in names, names)
 check("command menu has no leading slashes", all(not n.startswith("/") for n in names), names)
 check("every command has a description", all(c.get("description") for c in cmd_payload["commands"]))
 

@@ -670,6 +670,7 @@ def run_claude(job: Job) -> None:
             chat_id,
             f"Claude exited with code {result.returncode} and produced no result.{detail}",
         )
+        send_finish_shot(chat_id, job)
         return
 
     footer_bits = [f"{elapsed}s", f"{result.steps} step(s)"]
@@ -681,6 +682,7 @@ def run_claude(job: Job) -> None:
     footer = "\n\n-- " + " / ".join(footer_bits)
 
     send_long(chat_id, result.text + footer)
+    send_finish_shot(chat_id, job)
 
 
 # --------------------------------------------------------------------------
@@ -749,6 +751,7 @@ Controlling the machine:
 /sleep now - put it to sleep (I go quiet until you wake it)
 /wake - send a wake packet to another machine on this network
 /cycle 30 - sleep, but wake every 30 min to check for your messages
+/shots on|off - a picture of the screen after every task (on by default)
 /clip - read the clipboard;  /clip <text> - set it
 
 Telling you first:
@@ -804,6 +807,7 @@ class ChatWorker(threading.Thread):
                     self.chat_id,
                     "Internal error while running the task; see the bot log.",
                 )
+                send_finish_shot(self.chat_id, job)
             finally:
                 self.current = None
                 self.queue.task_done()
@@ -906,6 +910,8 @@ def handle_command(chat_id: str, text: str) -> bool:
         spawn(lambda: do_wake(chat_id, arg))
     elif cmd == "cycle":
         spawn(lambda: do_cycle(chat_id, arg))
+    elif cmd == "shots":
+        do_shots(chat_id, arg)
     elif cmd == "watch":
         do_watch(chat_id, arg)
     elif cmd in ("watches", "watching"):
@@ -1100,6 +1106,61 @@ def do_screenshot(chat_id: str) -> None:
         return
     stamp = time.strftime("%Y-%m-%d %H:%M:%S")
     send_photo(chat_id, "screen.png", image, caption=stamp)
+
+
+# A task usually ends by changing something on screen. Sending the picture
+# unasked is how you see what actually happened, not just what Claude says
+# happened.
+SHOTS_DEFAULT = True
+
+
+def shots_enabled(chat_id: str) -> bool:
+    return bool(state.get(chat_id).get("shots", SHOTS_DEFAULT))
+
+
+def send_finish_shot(chat_id: str, job: "Job") -> None:
+    """Show the screen once a task is done, if this chat wants that."""
+    if not shots_enabled(chat_id):
+        return
+    image, error = sysmon.screenshot()
+    if image is None:
+        # A locked screen or a machine with no display would otherwise attach
+        # the same complaint to every single task.
+        log.info("[%s] no screenshot after the task: %s", chat_id, error)
+        return
+    prompt = " ".join(job.prompt.split())
+    if len(prompt) > 120:
+        prompt = prompt[:117] + "..."
+    send_photo(chat_id, "screen.png", image, caption=f"After: {prompt}")
+
+
+SHOTS_USAGE = (
+    "Usage: /shots on | off\n"
+    "On means a picture of the screen after every task I finish.\n"
+    "/screenshot still works whenever you ask, either way."
+)
+
+
+def do_shots(chat_id: str, arg: str) -> None:
+    choice = arg.strip().lower()
+    if choice in ("", "status"):
+        send_message(
+            chat_id,
+            "I send a picture of the screen after every task. /shots off to stop."
+            if shots_enabled(chat_id)
+            else "I do not send screenshots after tasks. /shots on to turn it back on.",
+        )
+        return
+    if choice not in ("on", "off"):
+        send_message(chat_id, SHOTS_USAGE)
+        return
+    state.update(chat_id, shots=choice == "on")
+    send_message(
+        chat_id,
+        "Right - a picture of the screen after every task from now on."
+        if choice == "on"
+        else "No more screenshots after tasks. Ask for one any time with /screenshot.",
+    )
 
 
 def handle_message(message: dict) -> None:
