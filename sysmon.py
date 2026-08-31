@@ -896,6 +896,43 @@ def keep_awake(on: bool) -> tuple[bool, str]:
         )
 
 
+def cpu_percent() -> float | None:
+    """Current CPU load as a percentage, on any platform."""
+    if IS_WINDOWS:
+        value = _windows_facts().get("cpu_percent")
+        try:
+            return float(value) if value is not None else None
+        except (TypeError, ValueError):
+            return None
+    return _cpu_percent()
+
+
+def disk_free_bytes(path: str) -> int | None:
+    target = path if Path(path).is_dir() else str(Path.home())
+    try:
+        return shutil.disk_usage(target).free
+    except OSError:
+        return None
+
+
+def process_running(name: str) -> bool | None:
+    """Is a process by this name running? None if we could not tell."""
+    if not APP_NAME_RE.match(name):
+        return None
+    if IS_WINDOWS:
+        code, out, _ = _powershell(
+            f"if (Get-Process -Name {ps_quote(name)} -ErrorAction SilentlyContinue) "
+            "{ 'YES' } else { 'NO' }"
+        )
+        if code != 0:
+            return None
+        return out.strip().endswith("YES")
+    code, out, _ = _run(["pgrep", "-x", name])
+    if code not in (0, 1):
+        return None
+    return code == 0
+
+
 def sleep_now() -> tuple[bool, str]:
     """Put the machine to sleep immediately."""
     if IS_WINDOWS:

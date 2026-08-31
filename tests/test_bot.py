@@ -444,6 +444,103 @@ snap = wait_for(lambda s: any("private" in t for t in texts(s[mark:])), timeout=
 check("unauthorized chat cannot screenshot", not any(m == "sendPhoto" for m, _ in snap[mark:]))
 
 # --------------------------------------------------------------------------
+# Watches - the bot speaking first
+# --------------------------------------------------------------------------
+
+mark = len(sent)
+push(555, "/watches")
+snap = wait_for(lambda s: any("Nothing is being watched" in t for t in texts(s[mark:])), timeout=20)
+check("/watches is empty at first", any("Nothing is being watched" in t for t in texts(snap[mark:])))
+
+mark = len(sent)
+push(555, "/watch")
+snap = wait_for(lambda s: any("Usage:" in t for t in texts(s[mark:])), timeout=20)
+check("/watch with no argument explains itself", any("/watch disk 20" in t for t in texts(snap[mark:])))
+
+mark = len(sent)
+push(555, "/watch weather sunny")
+snap = wait_for(lambda s: any("Usage:" in t for t in texts(s[mark:])), timeout=20)
+check("an unknown watch kind is refused", any("/watch disk 20" in t for t in texts(snap[mark:])))
+
+mark = len(sent)
+push(555, "/watch disk lots")
+snap = wait_for(lambda s: any("needs a number" in t for t in texts(s[mark:])), timeout=20)
+check("a non-numeric threshold is refused", any("needs a number" in t for t in texts(snap[mark:])))
+
+mark = len(sent)
+push(555, "/watch disk 20")
+snap = wait_for(lambda s: any("Watching:" in t for t in texts(s[mark:])), timeout=20)
+check("/watch disk is accepted", any("disk free drops below 20GB" in t for t in texts(snap[mark:])), texts(snap[mark:]))
+check("the watch is saved", len(read_state()["555"].get("watches", [])) == 1, read_state()["555"])
+
+mark = len(sent)
+push(555, "/watch process chrome")
+wait_for(lambda s: any("chrome stops running" in t for t in texts(s[mark:])), timeout=20)
+check("a second watch gets its own number",
+      [w["id"] for w in read_state()["555"]["watches"]] == [1, 2], read_state()["555"]["watches"])
+
+mark = len(sent)
+push(555, "/watches")
+snap = wait_for(lambda s: any("chrome stops running" in t for t in texts(s[mark:])), timeout=20)
+listing = next(t for t in texts(snap[mark:]) if "chrome" in t)
+check("/watches lists both", "1." in listing and "2." in listing, listing)
+
+# Firing: edge-triggered, so a condition that stays true is reported once.
+alerts: list[str] = []
+real_send = bot.send_message
+bot.send_message = lambda chat_id, text, reply_to=None: (alerts.append(text), real_send(chat_id, text, reply_to))[1]
+bot.sysmon.disk_free_bytes = lambda path: 1 * 1024 ** 3       # 1GB free, under 20
+bot.sysmon.process_running = lambda name: True
+
+bot.check_watches()
+check("a tripped watch alerts", any("Only 1.0GB of disk left" in a for a in alerts), alerts[-2:])
+before = len(alerts)
+bot.check_watches()
+bot.check_watches()
+check("it does not alert again while still true", len(alerts) == before, alerts[before:])
+
+# Recovering, then tripping again, must alert a second time.
+bot.sysmon.disk_free_bytes = lambda path: 500 * 1024 ** 3
+bot.check_watches()
+bot.sysmon.disk_free_bytes = lambda path: 1 * 1024 ** 3
+bot.check_watches()
+check("it alerts again after recovering", len(alerts) > before, alerts[-1:])
+
+# A process watch fires on the process going away, not on it running.
+before = len(alerts)
+bot.sysmon.process_running = lambda name: False
+bot.check_watches()
+check("a process watch fires when it stops", any("chrome is no longer running" in a for a in alerts[before:]), alerts[before:])
+
+# An unreadable probe must be skipped, not treated as tripped.
+before = len(alerts)
+bot.sysmon.disk_free_bytes = lambda path: None
+bot.sysmon.process_running = lambda name: None
+bot.check_watches()
+check("an unreadable probe alerts nothing", len(alerts) == before, alerts[before:])
+bot.send_message = real_send
+
+mark = len(sent)
+push(555, "/unwatch 1")
+snap = wait_for(lambda s: any("Stopped watching number 1" in t for t in texts(s[mark:])), timeout=20)
+check("/unwatch removes one", [w["id"] for w in read_state()["555"]["watches"]] == [2], read_state()["555"]["watches"])
+
+mark = len(sent)
+push(555, "/unwatch 99")
+snap = wait_for(lambda s: any("no watch number 99" in t for t in texts(s[mark:])), timeout=20)
+check("/unwatch on a missing number says so", any("no watch number 99" in t for t in texts(snap[mark:])))
+
+mark = len(sent)
+push(555, "/unwatch all")
+snap = wait_for(lambda s: any("Stopped watching everything" in t for t in texts(s[mark:])), timeout=20)
+check("/unwatch all clears them", read_state()["555"]["watches"] == [], read_state()["555"])
+
+check("a disk watch is described in plain words",
+      bot.describe_watch({"kind": "disk", "arg": "20"}) == "disk free drops below 20GB")
+check("a file watch is described in plain words",
+      "appears or changes" in bot.describe_watch({"kind": "file", "arg": "x.zip"}))
+
+# --------------------------------------------------------------------------
 # Remote control commands
 # --------------------------------------------------------------------------
 

@@ -745,6 +745,10 @@ Controlling the machine:
 /sleep now - put it to sleep (I go quiet until you wake it)
 /clip - read the clipboard;  /clip <text> - set it
 
+Telling you first:
+/watch disk 20 | cpu 90 | process <name> | file <path>
+/watches - what is being watched;  /unwatch <number>
+
 Files:
 /ls <path> - what is in a folder
 /get <path> - send me that file
@@ -892,6 +896,12 @@ def handle_command(chat_id: str, text: str) -> bool:
         spawn(lambda: do_awake(chat_id, arg))
     elif cmd == "sleep":
         spawn(lambda: do_sleep(chat_id, arg))
+    elif cmd == "watch":
+        do_watch(chat_id, arg)
+    elif cmd in ("watches", "watching"):
+        do_watches(chat_id)
+    elif cmd == "unwatch":
+        do_unwatch(chat_id, arg)
     elif cmd in ("clip", "clipboard"):
         spawn(lambda: do_clipboard(chat_id, arg))
     elif cmd in ("ls", "dir", "files"):
@@ -1108,6 +1118,181 @@ def handle_message(message: dict) -> None:
 
 
 # --------------------------------------------------------------------------
+# Watches: the bot speaking first
+# --------------------------------------------------------------------------
+
+WATCH_INTERVAL = 30      # seconds between checks
+WAKE_GAP = 180           # a jump larger than this means the machine slept
+
+
+def describe_watch(watch: dict) -> str:
+    kind, arg = watch.get("kind"), watch.get("arg")
+    return {
+        "disk": f"disk free drops below {arg}GB",
+        "cpu": f"CPU stays above {arg}%",
+        "process": f"{arg} stops running",
+        "file": f"{arg} appears or changes",
+    }.get(kind, f"{kind} {arg}")
+
+
+def evaluate_watch(watch: dict, work_dir: str) -> tuple[bool | None, str]:
+    """Is this watch tripped right now? None means we could not tell."""
+    kind, arg = watch.get("kind"), watch.get("arg")
+
+    if kind == "disk":
+        free = sysmon.disk_free_bytes(work_dir)
+        if free is None:
+            return None, ""
+        limit = float(arg) * 1024 ** 3
+        return free < limit, f"Only {sysmon.human_bytes(free)} of disk left."
+
+    if kind == "cpu":
+        load = sysmon.cpu_percent()
+        if load is None:
+            return None, ""
+        return load > float(arg), f"CPU has been at {load:.0f}%."
+
+    if kind == "process":
+        running = sysmon.process_running(str(arg))
+        if running is None:
+            return None, ""
+        return not running, f"{arg} is no longer running."
+
+    if kind == "file":
+        path = Path(str(arg))
+        if not path.exists():
+            return False, ""
+        stamp = str(path.stat().st_mtime)
+        changed = watch.get("seen") not in (None, stamp)
+        watch["seen"] = stamp
+        if watch.get("seen_once") is None:
+            watch["seen_once"] = True
+            return False, ""
+        return changed, f"{path.name} changed."
+
+    return None, ""
+
+
+def check_watches() -> None:
+    for chat_id in list(ALLOWED_CHAT_IDS):
+        entry = state.get(chat_id)
+        watches = entry.get("watches") or []
+        if not watches:
+            continue
+        work_dir = entry.get("work_dir") or DEFAULT_WORK_DIR
+        changed = False
+        for watch in watches:
+            try:
+                tripped, detail = evaluate_watch(watch, work_dir)
+            except (OSError, ValueError, TypeError) as exc:
+                log.warning("watch %s failed: %s", watch.get("id"), exc)
+                continue
+            if tripped is None:
+                continue
+            # Fire on the edge only, so a condition that stays true does not
+            # send the same message every half minute.
+            if tripped and not watch.get("tripped"):
+                watch["tripped"] = True
+                changed = True
+                send_message(chat_id, f"Heads up: {detail}\n({describe_watch(watch)})")
+            elif not tripped and watch.get("tripped"):
+                watch["tripped"] = False
+                changed = True
+        if changed:
+            state.update(chat_id, watches=watches)
+
+
+def watcher_loop() -> None:
+    last = time.time()
+    while True:
+        time.sleep(WATCH_INTERVAL)
+        now = time.time()
+        gap = now - last
+        last = now
+
+        # The clock jumping far further than we slept means the machine was
+        # suspended in between - which is the only way to notice a wake, since
+        # the process itself is never restarted by one.
+        if gap > WAKE_GAP:
+            for chat_id in ALLOWED_CHAT_IDS:
+                send_message(
+                    chat_id,
+                    f"The machine just woke up (asleep for {sysmon.human_duration(gap)}).",
+                )
+        try:
+            check_watches()
+        except Exception:
+            log.exception("watch check failed")
+
+
+WATCH_USAGE = (
+    "Usage:\n"
+    "/watch disk 20        tell me when free space drops below 20GB\n"
+    "/watch cpu 90         tell me when the CPU is pegged\n"
+    "/watch process chrome tell me when chrome stops running\n"
+    "/watch file C:\\path\\out.zip   tell me when that file appears or changes\n\n"
+    "/watches to list them, /unwatch <number> to remove one."
+)
+
+
+def do_watch(chat_id: str, arg: str) -> None:
+    parts = arg.split(maxsplit=1)
+    if len(parts) < 2:
+        send_message(chat_id, WATCH_USAGE)
+        return
+    kind, value = parts[0].lower(), parts[1].strip()
+
+    if kind not in ("disk", "cpu", "process", "file"):
+        send_message(chat_id, WATCH_USAGE)
+        return
+    if kind in ("disk", "cpu"):
+        try:
+            float(value)
+        except ValueError:
+            send_message(chat_id, f"/watch {kind} needs a number.\n\n{WATCH_USAGE}")
+            return
+
+    entry = state.get(chat_id)
+    watches = entry.get("watches") or []
+    watch = {"id": max((w.get("id", 0) for w in watches), default=0) + 1,
+             "kind": kind, "arg": value, "tripped": False}
+    watches.append(watch)
+    state.update(chat_id, watches=watches)
+    send_message(chat_id, f"Watching: {describe_watch(watch)}\n(number {watch['id']})")
+
+
+def do_watches(chat_id: str) -> None:
+    watches = state.get(chat_id).get("watches") or []
+    if not watches:
+        send_message(chat_id, "Nothing is being watched.\n\n" + WATCH_USAGE)
+        return
+    lines = [
+        f"{w['id']}. {describe_watch(w)}" + ("  [tripped]" if w.get("tripped") else "")
+        for w in watches
+    ]
+    send_message(chat_id, "\n".join(lines) + "\n\n/unwatch <number> to remove one.")
+
+
+def do_unwatch(chat_id: str, arg: str) -> None:
+    watches = state.get(chat_id).get("watches") or []
+    if arg.strip().lower() == "all":
+        state.update(chat_id, watches=[])
+        send_message(chat_id, "Stopped watching everything.")
+        return
+    try:
+        wanted = int(arg.strip())
+    except ValueError:
+        send_message(chat_id, "Usage: /unwatch <number>  (or /unwatch all)")
+        return
+    remaining = [w for w in watches if w.get("id") != wanted]
+    if len(remaining) == len(watches):
+        send_message(chat_id, f"There is no watch number {wanted}.")
+        return
+    state.update(chat_id, watches=remaining)
+    send_message(chat_id, f"Stopped watching number {wanted}.")
+
+
+# --------------------------------------------------------------------------
 # Main loop
 # --------------------------------------------------------------------------
 
@@ -1150,6 +1335,8 @@ def main() -> None:
             CLAUDE_BIN,
             locate,
         )
+
+    threading.Thread(target=watcher_loop, daemon=True).start()
 
     offset = None
     backoff = 1
