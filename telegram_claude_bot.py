@@ -18,6 +18,7 @@ import json
 import logging
 import mimetypes
 import os
+import difflib
 import queue
 import re
 import shutil
@@ -750,7 +751,7 @@ Controlling the machine:
 /awake on|off - keep the machine awake so I stay reachable
 /sleep now - put it to sleep (I go quiet until you wake it)
 /wake - send a wake packet to another machine on this network
-/cycle 30 - sleep, but wake every 30 min to check for your messages
+/cycle 30 - sleep, waking every 30 min to check for messages (/cycle on repeats it)
 /shots on|off - a picture of the screen after every task (on by default)
 /clip - read the clipboard;  /clip <text> - set it
 
@@ -825,6 +826,16 @@ def worker_for(chat_id: str) -> ChatWorker:
             worker.start()
             workers[chat_id] = worker
         return worker
+
+
+KNOWN_COMMANDS = (
+    "start", "help", "id", "pwd", "cd", "new", "status", "queue", "stop",
+    "sys", "system", "ps", "top", "screenshot", "screen", "shot", "open",
+    "apps", "close", "play", "pause", "playpause", "next", "skip", "prev",
+    "previous", "back", "vol", "volume", "lock", "awake", "stayawake",
+    "sleep", "wake", "cycle", "shots", "watch", "watches", "watching",
+    "unwatch", "clip", "clipboard", "ls", "dir", "files", "get",
+)
 
 
 def handle_command(chat_id: str, text: str) -> bool:
@@ -926,7 +937,16 @@ def handle_command(chat_id: str, text: str) -> bool:
         spawn(lambda: do_get(chat_id, arg))
 
     else:
-        return False
+        # Handing an unknown slash command to Claude gets you Claude's own
+        # "unknown command" back, which reads like the bot is broken.
+        near = difflib.get_close_matches(cmd, KNOWN_COMMANDS, n=1, cutoff=0.6)
+        hint = f"\nDid you mean /{near[0]}?" if near else ""
+        send_message(
+            chat_id,
+            f"I do not have a /{cmd} command.{hint}\n"
+            "Send /help for the list.\n"
+            "If you meant it as a task for Claude, send it without the slash.",
+        )
     return True
 
 
@@ -1283,6 +1303,7 @@ def expire_wake_grace() -> bool:
 
 CYCLE_MIN_MINUTES = 5
 CYCLE_MAX_MINUTES = 12 * 60
+CYCLE_DEFAULT_MINUTES = 30
 CYCLE_SETTLE_SECONDS = 120   # how long each quiet tick stays up before sleeping
 
 _cycle_lock = threading.Lock()
@@ -1391,14 +1412,26 @@ def cycle_sleep() -> tuple[bool, str]:
     return True, message
 
 
-CYCLE_USAGE = (
-    "Usage:\n"
-    "/cycle 30      sleep now, wake every 30 minutes to check for messages\n"
-    "/cycle off     stop, and stay awake\n\n"
-    f"The interval can be {CYCLE_MIN_MINUTES} to {CYCLE_MAX_MINUTES} minutes. "
-    "You wait at most one interval for an answer, and the machine is only up "
-    f"about {CYCLE_SETTLE_SECONDS // 60} minutes of each one."
-)
+def chosen_interval(chat_id: str) -> int:
+    """The interval this chat picked last, or a sensible first guess."""
+    try:
+        minutes = int(state.get(chat_id).get("cycle_minutes", CYCLE_DEFAULT_MINUTES))
+    except (TypeError, ValueError):
+        return CYCLE_DEFAULT_MINUTES
+    return minutes if CYCLE_MIN_MINUTES <= minutes <= CYCLE_MAX_MINUTES else CYCLE_DEFAULT_MINUTES
+
+
+def cycle_usage(chat_id: str) -> str:
+    return (
+        "Usage:\n"
+        "/cycle 30      sleep now, wake every 30 minutes to check for messages\n"
+        f"/cycle on      the same, with the {chosen_interval(chat_id)} minutes you "
+        "picked last\n"
+        "/cycle off     stop, and stay awake\n\n"
+        f"The interval can be {CYCLE_MIN_MINUTES} to {CYCLE_MAX_MINUTES} minutes. "
+        "You wait at most one interval for an answer, and the machine is only up "
+        f"about {CYCLE_SETTLE_SECONDS // 60} minutes of each one."
+    )
 
 
 def do_cycle(chat_id: str, arg: str) -> None:
@@ -1422,15 +1455,18 @@ def do_cycle(chat_id: str, arg: str) -> None:
             f"Waking every {minutes} minutes to check for messages.\n"
             "Send /cycle off to stop."
             if minutes is not None
-            else CYCLE_USAGE,
+            else cycle_usage(chat_id),
         )
         return
 
-    if not choice.isdigit():
-        send_message(chat_id, CYCLE_USAGE)
+    # "on" repeats whatever you chose last, so the interval is picked once.
+    if choice in ("on", "start"):
+        minutes = chosen_interval(chat_id)
+    elif choice.isdigit():
+        minutes = int(choice)
+    else:
+        send_message(chat_id, cycle_usage(chat_id))
         return
-
-    minutes = int(choice)
     if not CYCLE_MIN_MINUTES <= minutes <= CYCLE_MAX_MINUTES:
         send_message(
             chat_id,
@@ -1449,6 +1485,8 @@ def do_cycle(chat_id: str, arg: str) -> None:
 
     with _cycle_lock:
         _cycle_minutes = minutes
+    # Remembered so the next time is just /cycle on.
+    state.update(chat_id, cycle_minutes=minutes)
 
     # Said before sleeping, not after - once the machine suspends, nothing
     # else gets sent.

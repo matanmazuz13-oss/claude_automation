@@ -447,6 +447,48 @@ check("a failed screenshot explains itself", any("No display found" in t for t i
 
 bot.sysmon.screenshot = real_screenshot
 
+
+# --- a slash command we do not have -----------------------------------------
+
+# Passing it to Claude instead gets Claude's own "unknown command" back, which
+# reads like the bot itself is broken.
+bot.CLAUDE_BIN = NORMAL
+ARGV_LOG.write_text("")
+mark = len(sent)
+push(555, "/cycel 30")
+snap = wait_for(lambda s: any("do not have" in t for t in texts(s[mark:])), timeout=20)
+check("an unknown command is answered, not run", argv_lines() == [], argv_lines())
+check("a near miss is suggested", any("/cycle" in t for t in texts(snap[mark:])),
+      texts(snap[mark:]))
+check("and it points at the list", any("/help" in t for t in texts(snap[mark:])))
+
+mark = len(sent)
+push(555, "/zzzzzz")
+snap = wait_for(lambda s: any("do not have" in t for t in texts(s[mark:])), timeout=20)
+check("nothing close means no guess", not any("Did you mean" in t for t in texts(snap[mark:])),
+      texts(snap[mark:]))
+check("an unknown command never becomes a task", argv_lines() == [], argv_lines())
+check("it says how to send it as a task anyway",
+      any("without the slash" in t for t in texts(snap[mark:])))
+
+# A path is not a command, and must still reach Claude.
+mark = len(sent)
+push(555, "/home/user/notes.txt tell me what is in this")
+snap = wait_for(lambda s: argv_lines() != [], timeout=25)
+check("a path still runs as a task", argv_lines() != [], argv_lines())
+
+# The list behind the suggestions has to match what the chain really accepts.
+import inspect as _inspect
+
+chain = _inspect.getsource(bot.handle_command)
+accepted = set(re.findall(r'cmd == "([a-z]+)"', chain))
+for group in re.findall(r'cmd in \(([^)]*)\)', chain):
+    accepted.update(re.findall(r'"([a-z]+)"', group))
+check("every command the chain accepts is listed for suggestions",
+      accepted <= set(bot.KNOWN_COMMANDS), sorted(accepted - set(bot.KNOWN_COMMANDS)))
+check("and nothing listed has gone missing from the chain",
+      set(bot.KNOWN_COMMANDS) <= accepted, sorted(set(bot.KNOWN_COMMANDS) - accepted))
+
 # --- a picture of the screen after every task --------------------------------
 
 bot.sysmon.screenshot = lambda: (PNG, "")
@@ -921,6 +963,41 @@ check("and sets the next alarm", armed == [20 * 60], armed)
 check("it says when it will be back", any("within 20 minutes" in t for t in texts(snap[mark:])))
 
 cancelled.clear()
+
+# The interval is picked once and remembered, so the next time is /cycle on.
+check("a chat with no history gets a sensible default",
+      bot.chosen_interval("no-such-chat") == bot.CYCLE_DEFAULT_MINUTES,
+      bot.chosen_interval("no-such-chat"))
+
+start_cycle(45)
+check("the chosen interval is stored", read_state()["555"].get("cycle_minutes") == 45,
+      read_state()["555"])
+bot.stop_cycle()
+check("and survives the cycle being stopped", bot.chosen_interval("555") == 45)
+
+armed.clear()
+slept_again.clear()
+mark = len(sent)
+push(555, "/cycle on")
+wait_for(lambda s: bot.cycle_state() == 45 and armed, timeout=20)
+check("/cycle on repeats the interval you chose", bot.cycle_state() == 45, bot.cycle_state())
+check("with the alarm set to match", armed == [45 * 60], armed)
+bot.stop_cycle()
+
+# Nonsense stored by hand must not become an alarm interval.
+bot.state.update("555", cycle_minutes="banana")
+check("unreadable stored interval falls back", bot.chosen_interval("555") == bot.CYCLE_DEFAULT_MINUTES)
+bot.state.update("555", cycle_minutes=99999)
+check("an out of range stored interval falls back",
+      bot.chosen_interval("555") == bot.CYCLE_DEFAULT_MINUTES)
+bot.state.update("555", cycle_minutes=45)
+
+mark = len(sent)
+push(555, "/cycle")
+snap = wait_for(lambda s: any("Usage:" in t for t in texts(s[mark:])), timeout=20)
+check("the usage shows the interval you would repeat",
+      any("45 minutes you picked last" in t for t in texts(snap[mark:])), texts(snap[mark:]))
+
 mark = len(sent)
 push(555, "/cycle off")
 snap = wait_for(lambda s: any("Wake cycle off" in t for t in texts(s[mark:])), timeout=20)
