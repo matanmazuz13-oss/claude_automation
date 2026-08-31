@@ -11,6 +11,7 @@ missing, unsupported, or has no display to look at.
 
 from __future__ import annotations
 
+import os
 import pathlib
 import re
 import sys
@@ -479,6 +480,18 @@ check("the fix text points at the setting to change",
       "Allow wake timers" in sysmon.WAKE_TIMERS_FIX, sysmon.WAKE_TIMERS_FIX)
 check("the fix text also gives a command to run",
       "powercfg /setacvalueindex" in sysmon.WAKE_TIMERS_FIX)
+
+# --- is that process still there? --------------------------------------------
+
+# Never os.kill(pid, 0) on Windows - that call terminates the process it is
+# supposed to be asking about.
+check("this process is alive", sysmon.pid_alive(os.getpid()) is True)
+check("pid zero is not a process", sysmon.pid_alive(0) is False)
+check("a negative pid is not a process", sysmon.pid_alive(-5) is False)
+missing = 999999
+while sysmon.pid_alive(missing) and missing > 2:
+    missing -= 1
+check("a pid nobody is using reads as gone", sysmon.pid_alive(missing) is False, missing)
 
 print()
 if failures:

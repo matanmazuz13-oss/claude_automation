@@ -450,6 +450,64 @@ bot.sysmon.screenshot = real_screenshot
 
 
 
+
+# --- one bot at a time -------------------------------------------------------
+
+# Two copies both long-poll Telegram and steal each other's messages, and the
+# older one answers as if the new code had never been started.
+real_lock_path = bot.LOCK_PATH
+bot.LOCK_PATH = pathlib.Path(TMP) / "instance.lock"
+
+bot.LOCK_PATH.write_text("")
+check("an empty lock file holds no pid", bot.read_lock() is None)
+bot.LOCK_PATH.write_text("not a number\n")
+check("a corrupt lock file holds no pid", bot.read_lock() is None)
+bot.LOCK_PATH.unlink()
+check("a missing lock file holds no pid", bot.read_lock() is None)
+
+bot.claim_lock()
+check("starting writes our own pid", bot.read_lock() == os.getpid(), bot.LOCK_PATH.read_text())
+
+# A lock left behind by a crash must not keep the bot down for good.
+dead = 999999
+while bot.sysmon.pid_alive(dead):
+    dead -= 1
+bot.LOCK_PATH.write_text(f"{dead}\n")
+bot.claim_lock()
+check("a stale lock is taken over", bot.read_lock() == os.getpid(), bot.LOCK_PATH.read_text())
+
+# A live holder is the one case that stops a start.
+bot.LOCK_PATH.write_text("4242\n")
+real_alive = bot.sysmon.pid_alive
+bot.sysmon.pid_alive = lambda pid: pid == 4242
+stopped = False
+try:
+    bot.claim_lock()
+except SystemExit as exc:
+    stopped = exc.code == 1
+check("a second copy refuses to start", stopped)
+check("and leaves the running copy's lock alone", bot.read_lock() == 4242, bot.LOCK_PATH.read_text())
+
+# A lock we do not own is never deleted on the way out.
+bot.release_lock()
+check("release leaves another pid's lock in place", bot.read_lock() == 4242)
+bot.sysmon.pid_alive = real_alive
+
+bot.LOCK_PATH.write_text(f"{os.getpid()}\n")
+bot.release_lock()
+check("release drops our own lock", not bot.LOCK_PATH.exists())
+
+# A lock file that cannot be written is a warning, not a reason to stay down.
+bot.LOCK_PATH = pathlib.Path("/no/such/directory/instance.lock")
+survived = True
+try:
+    bot.claim_lock()
+except SystemExit:
+    survived = False
+check("an unusable lock path never blocks startup", survived)
+
+bot.LOCK_PATH = real_lock_path
+
 # --- /version: which copy of the code is answering ---------------------------
 
 # Two clones of this repo are indistinguishable from the chat, so the bot has

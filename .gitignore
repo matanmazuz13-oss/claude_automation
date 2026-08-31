@@ -2,6 +2,7 @@
 .env
 bot_state.json
 bot_state.json.tmp
+bot_state.lock
 *.log
 
 __pycache__/

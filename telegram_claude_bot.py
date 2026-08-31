@@ -18,6 +18,7 @@ import json
 import logging
 import mimetypes
 import os
+import atexit
 import difflib
 import queue
 import re
@@ -1750,6 +1751,60 @@ def do_unwatch(chat_id: str, arg: str) -> None:
 # --------------------------------------------------------------------------
 
 
+# Two copies of the bot both long-poll Telegram, each stealing updates from
+# the other, and the older one answers as if the newer were never started.
+# That failure is silent from the chat, so it is worth refusing outright.
+LOCK_PATH = Path(env("LOCK_FILE") or STATE_FILE.with_suffix(".lock"))
+
+
+def read_lock() -> int | None:
+    """The pid recorded in the lock file, if it holds a usable one."""
+    try:
+        return int(LOCK_PATH.read_text(encoding="utf-8").split()[0])
+    except (OSError, ValueError, IndexError):
+        return None
+
+
+def claim_lock() -> None:
+    """Refuse to start while another copy of this bot is running.
+
+    Anything that goes wrong in here is logged and ignored: a lock that
+    cannot be read or written must never be the reason the bot will not run.
+    """
+    try:
+        holder = read_lock()
+        if holder is not None and holder != os.getpid() and sysmon.pid_alive(holder):
+            kill = (
+                f"Stop-Process -Id {holder} -Force" if IS_WINDOWS
+                else f"kill {holder}"
+            )
+            log.error(
+                "Another copy of this bot is already running as pid %s, and two "
+                "copies fight over every message. This one is stopping.\n"
+                "If that one is the old code, end it and start again:  %s",
+                holder,
+                kill,
+            )
+            sys.exit(1)
+        if holder is not None:
+            log.info("Taking over a stale lock from pid %s", holder)
+        LOCK_PATH.write_text(f"{os.getpid()}\n", encoding="utf-8")
+        atexit.register(release_lock)
+    except SystemExit:
+        raise
+    except Exception:
+        log.warning("Could not use the lock file at %s", LOCK_PATH, exc_info=True)
+
+
+def release_lock() -> None:
+    """Drop our own lock. Never touch one another process has taken."""
+    try:
+        if read_lock() == os.getpid():
+            LOCK_PATH.unlink()
+    except OSError:
+        pass
+
+
 def preflight() -> None:
     problems = []
     if not BOT_TOKEN:
@@ -1771,6 +1826,7 @@ def preflight() -> None:
 
 def main() -> None:
     preflight()
+    claim_lock()
 
     me = api_call("getMe", {})
     if not isinstance(me, dict):

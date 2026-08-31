@@ -1141,3 +1141,39 @@ def cancel_wake_timer() -> bool:
     kernel32.CloseHandle(handle)
     _wake_timer_handle = None
     return True
+
+
+def pid_alive(pid: int) -> bool:
+    """Is a process with this id running right now?
+
+    Deliberately not os.kill(pid, 0): on Windows that call does not test a
+    process, it terminates it.
+    """
+    if pid <= 0:
+        return False
+    if IS_WINDOWS:
+        import ctypes
+
+        PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+        STILL_ACTIVE = 259
+        kernel32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
+        kernel32.OpenProcess.restype = ctypes.c_void_p
+        kernel32.OpenProcess.argtypes = [ctypes.c_ulong, ctypes.c_int, ctypes.c_ulong]
+        handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+        if not handle:
+            return False
+        try:
+            code = ctypes.c_ulong()
+            got = kernel32.GetExitCodeProcess(ctypes.c_void_p(handle), ctypes.byref(code))
+            return bool(got) and code.value == STILL_ACTIVE
+        finally:
+            kernel32.CloseHandle(ctypes.c_void_p(handle))
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True  # somebody else's process, but it is there
+    except OSError:
+        return False
+    return True
