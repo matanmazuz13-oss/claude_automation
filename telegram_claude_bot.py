@@ -970,7 +970,13 @@ def do_awake(chat_id: str, arg: str) -> None:
     if choice not in ("on", "off"):
         send_message(chat_id, "Usage: /awake on | off\nOr /awake on its own to see the state.")
         return
+
+    # Either answer ends the countdown: "on" makes the hold open-ended, and
+    # "off" means let it sleep now rather than in forty minutes.
+    cancel_wake_grace()
     okay, message = sysmon.keep_awake(choice == "on")
+    if okay and choice == "on":
+        message = "Staying awake for as long as you want now - no countdown."
     send_message(chat_id, message)
 
 
@@ -1124,6 +1130,43 @@ def handle_message(message: dict) -> None:
 WATCH_INTERVAL = 30      # seconds between checks
 WAKE_GAP = 180           # a jump larger than this means the machine slept
 
+# A machine woken by a timer would fall straight back to sleep on its idle
+# timer, long before anyone in a lesson looks at their phone. Holding it awake
+# for a while turns the wake notice into something you can actually act on.
+WAKE_GRACE_SECONDS = 40 * 60
+
+_grace_lock = threading.Lock()
+_grace_until: float | None = None
+
+
+def start_wake_grace() -> None:
+    """Hold the machine awake for a while after it wakes on its own."""
+    global _grace_until
+    held, problem = sysmon.keep_awake(True)
+    if not held:
+        log.warning("could not hold the machine awake after waking: %s", problem)
+        return
+    with _grace_lock:
+        _grace_until = time.time() + WAKE_GRACE_SECONDS
+
+
+def cancel_wake_grace() -> None:
+    """Stop the countdown, leaving whatever the user asked for in place."""
+    global _grace_until
+    with _grace_lock:
+        _grace_until = None
+
+
+def expire_wake_grace() -> bool:
+    """Release the hold if its time is up. True if it was released now."""
+    global _grace_until
+    with _grace_lock:
+        if _grace_until is None or time.time() < _grace_until:
+            return False
+        _grace_until = None
+    sysmon.keep_awake(False)
+    return True
+
 
 def describe_watch(watch: dict) -> str:
     kind, arg = watch.get("kind"), watch.get("arg")
@@ -1214,11 +1257,25 @@ def watcher_loop() -> None:
         # suspended in between - which is the only way to notice a wake, since
         # the process itself is never restarted by one.
         if gap > WAKE_GAP:
+            start_wake_grace()
+            minutes = WAKE_GRACE_SECONDS // 60
             for chat_id in ALLOWED_CHAT_IDS:
                 send_message(
                     chat_id,
-                    f"The machine just woke up (asleep for {sysmon.human_duration(gap)}).",
+                    f"The machine just woke up (asleep for {sysmon.human_duration(gap)}).\n"
+                    f"I am holding it awake for {minutes} minutes so you have time to "
+                    "reply.\nSend /awake on if you want it up for the rest of the day.",
                 )
+
+        if expire_wake_grace():
+            for chat_id in ALLOWED_CHAT_IDS:
+                send_message(
+                    chat_id,
+                    "That was the "
+                    f"{WAKE_GRACE_SECONDS // 60} minutes - letting it sleep again.\n"
+                    "Wake it and send /awake on if you still need it.",
+                )
+
         try:
             check_watches()
         except Exception:

@@ -603,6 +603,46 @@ push(555, "/awake sideways")
 snap = wait_for(lambda s: any("Usage: /awake" in t for t in texts(s[mark:])), timeout=20)
 check("a bad /awake argument explains itself", any("Usage: /awake" in t for t in texts(snap[mark:])))
 
+# A timer wake must hold the machine awake, so the notice can still be acted
+# on by someone who is in a lesson when it arrives.
+bot.cancel_wake_grace()
+holds: list[bool] = []
+bot.sysmon.keep_awake = lambda on: (holds.append(on), (True, "held" if on else "released"))[1]
+
+bot.start_wake_grace()
+check("a wake holds the machine awake", holds == [True], holds)
+check("the countdown is running", bot._grace_until is not None)
+check("the countdown is not over yet", bot.expire_wake_grace() is False)
+
+bot._grace_until = time.time() - 1
+check("an elapsed countdown releases once", bot.expire_wake_grace() is True)
+check("releasing let it sleep", holds == [True, False], holds)
+check("an elapsed countdown does not release twice", bot.expire_wake_grace() is False)
+
+# /awake on during the countdown must make the hold open-ended.
+holds.clear()
+bot.start_wake_grace()
+mark = len(sent)
+push(555, "/awake on")
+snap = wait_for(lambda s: any("no countdown" in t for t in texts(s[mark:])), timeout=20)
+check("/awake on cancels the countdown", bot._grace_until is None)
+check("/awake on says the hold is open-ended", any("no countdown" in t for t in texts(snap[mark:])), texts(snap[mark:]))
+holds.clear()
+check("a cancelled countdown never expires", bot.expire_wake_grace() is False)
+check("a cancelled countdown never releases the hold", holds == [], holds)
+
+# /awake off during the countdown must let it sleep straight away.
+bot.start_wake_grace()
+holds.clear()
+mark = len(sent)
+push(555, "/awake off")
+wait_for(lambda s: len(texts(s[mark:])) > 0, timeout=20)
+check("/awake off cancels the countdown", bot._grace_until is None)
+check("/awake off releases immediately", holds and holds[-1] is False, holds)
+
+check("the grace is forty minutes", bot.WAKE_GRACE_SECONDS == 40 * 60, bot.WAKE_GRACE_SECONDS)
+bot.cancel_wake_grace()
+
 slept: list[int] = []
 bot.sysmon.sleep_now = lambda: (slept.append(1), (True, "Going to sleep."))[1]
 mark = len(sent)
