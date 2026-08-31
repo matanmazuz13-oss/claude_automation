@@ -33,6 +33,10 @@ import urllib.request
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent
+sys.path.insert(0, str(REPO))
+
+import bot_commands  # noqa: E402  (local module, must follow the path setup)
+
 ENV_PATH = REPO / ".env"
 BOT_SCRIPT = REPO / "telegram_claude_bot.py"
 
@@ -150,40 +154,7 @@ def telegram(token: str, method: str, payload: dict | None = None, timeout: int 
     return body.get("result"), ""
 
 
-BOT_COMMANDS = [
-    ("screenshot", "A picture of the screen right now"),
-    ("sys", "Uptime, CPU, memory, disk, battery"),
-    ("ps", "The busiest processes"),
-    ("open", "Open a site, file or app and focus it"),
-    ("apps", "What has a window open"),
-    ("close", "Close an application"),
-    ("play", "Play or pause whatever is playing"),
-    ("next", "Skip forward"),
-    ("prev", "Skip back"),
-    ("vol", "Volume: up, down or mute"),
-    ("lock", "Lock the screen"),
-    ("awake", "Keep the machine awake, or let it sleep"),
-    ("sleep", "Put the machine to sleep now"),
-    ("wake", "Wake another machine on this network"),
-    ("cycle", "Sleep, waking now and then to check for messages"),
-    ("shots", "Screenshot after every task, on or off"),
-    ("schedule", "Have Windows wake this machine on a schedule"),
-    ("version", "Which copy of the code is running"),
-    ("watch", "Tell me when something happens"),
-    ("watches", "What is being watched"),
-    ("unwatch", "Stop watching something"),
-    ("clip", "Read the clipboard, or set it"),
-    ("ls", "What is in a folder"),
-    ("get", "Send me a file from the machine"),
-    ("status", "What is running right now"),
-    ("queue", "How many tasks are waiting"),
-    ("stop", "Cancel the running task"),
-    ("new", "Start a fresh conversation"),
-    ("pwd", "Show the working directory"),
-    ("cd", "Change the working directory"),
-    ("id", "Show this chat's id"),
-    ("help", "List the commands"),
-]
+BOT_COMMANDS = list(bot_commands.CATALOGUE)
 
 
 # --------------------------------------------------------------------------

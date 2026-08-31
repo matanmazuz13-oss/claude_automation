@@ -34,6 +34,7 @@ import uuid
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import bot_commands  # noqa: E402  (local module, must follow the path setup)
 import sysmon  # noqa: E402  (local module, must follow the path setup above)
 
 # --------------------------------------------------------------------------
@@ -782,6 +783,7 @@ Setup:
 /id - show this chat's id (needed for ALLOWED_CHAT_IDS)
 /pwd - show the current working directory
 /version - which copy of the code is running, and from where
+/menu - choose which commands show up when you type /
 /cd <path> - change the working directory
 
 Send me a file and I save it into the working directory. Add a caption to say
@@ -838,7 +840,7 @@ KNOWN_COMMANDS = (
     "previous", "back", "vol", "volume", "lock", "awake", "stayawake",
     "sleep", "wake", "cycle", "shots", "watch", "watches", "watching",
     "unwatch", "clip", "clipboard", "ls", "dir", "files", "get",
-    "version", "ver", "schedule",
+    "version", "ver", "schedule", "menu",
 )
 
 
@@ -929,6 +931,8 @@ def handle_command(chat_id: str, text: str) -> bool:
         spawn(lambda: do_schedule(chat_id, arg))
     elif cmd == "shots":
         do_shots(chat_id, arg)
+    elif cmd == "menu":
+        spawn(lambda: do_menu(chat_id, arg))
     elif cmd in ("version", "ver"):
         spawn(lambda: send_message(chat_id, version_report()))
     elif cmd == "watch":
@@ -1218,6 +1222,100 @@ def version_report() -> str:
         f"Commit: {running_commit()}\n\n"
         f"Newest commands in this copy: {newest}\n"
         "If that path is not the folder you ran git pull in, that is the problem."
+    )
+
+
+# --------------------------------------------------------------------------
+# The / menu: kept in step with the code, and yours to choose
+# --------------------------------------------------------------------------
+
+# Telegram holds the menu on its own servers, not in this file, so a command
+# added here stayed invisible until somebody re-ran the setup wizard. The bot
+# now publishes it at every start: the menu can never be older than the code.
+
+
+def publish_menu(names, chat_id: str | None = None) -> bool:
+    """Put this list of commands in the / menu, for one chat or for all."""
+    params: dict = {"commands": bot_commands.payload(list(names))}
+    if chat_id is not None:
+        params["scope"] = {"type": "chat", "chat_id": int(chat_id)}
+    return api_call("setMyCommands", params) is not None
+
+
+def chat_menu(chat_id: str) -> list[str]:
+    """The commands this chat chose, or the default list."""
+    chosen = state.get(chat_id).get("menu")
+    if not isinstance(chosen, list) or not chosen:
+        return list(bot_commands.DEFAULT_MENU)
+    return [name for name in chosen if name in bot_commands.NAMES]
+
+
+def refresh_menus() -> None:
+    """Publish the menu everyone sees, then each chat's own choice over it."""
+    if not publish_menu(bot_commands.DEFAULT_MENU):
+        log.warning("Could not publish the command menu; it may look out of date")
+        return
+    for chat_id in ALLOWED_CHAT_IDS:
+        if state.get(chat_id).get("menu"):
+            publish_menu(chat_menu(chat_id), chat_id)
+
+
+MENU_USAGE = (
+    "Usage:\n"
+    "/menu screenshot cycle sys     put exactly these in the menu\n"
+    "/menu all                      every command there is\n"
+    "/menu reset                    back to the usual short list\n\n"
+    "The menu is the list you get when you type / in Telegram. Every command "
+    "keeps working whether or not it is in there."
+)
+
+
+def do_menu(chat_id: str, arg: str) -> None:
+    words = arg.replace(",", " ").split()
+
+    if not words:
+        current = chat_menu(chat_id)
+        rest = [n for n in bot_commands.NAMES if n not in current]
+        send_message(
+            chat_id,
+            "In your menu now:\n"
+            + "  ".join("/" + n for n in current)
+            + ("\n\nAlso available, not in the menu:\n" + "  ".join("/" + n for n in rest)
+               if rest else "")
+            + "\n\n" + MENU_USAGE,
+        )
+        return
+
+    wanted = [w.lower().lstrip("/") for w in words]
+
+    if wanted == ["reset"]:
+        state.update(chat_id, menu=None)
+        chosen = list(bot_commands.DEFAULT_MENU)
+    elif wanted == ["all"]:
+        chosen = list(bot_commands.NAMES)
+        state.update(chat_id, menu=chosen)
+    else:
+        unknown = [w for w in wanted if w not in bot_commands.NAMES]
+        if unknown:
+            send_message(
+                chat_id,
+                "No such command: " + ", ".join("/" + u for u in unknown) + "\n"
+                "Send /menu on its own to see every name you can pick.",
+            )
+            return
+        # Keep the catalogue's order rather than the order they were typed, so
+        # the menu reads the same way every time.
+        chosen = [n for n in bot_commands.NAMES if n in set(wanted)]
+        state.update(chat_id, menu=chosen)
+
+    if not publish_menu(chosen, chat_id):
+        send_message(chat_id, "Telegram would not take the new menu. Nothing changed.")
+        return
+    send_message(
+        chat_id,
+        "Your menu is now:\n"
+        + "  ".join("/" + n for n in chosen)
+        + "\n\nClose and reopen the chat if the / list still looks old.",
     )
 
 
@@ -1927,6 +2025,9 @@ def main() -> None:
             CLAUDE_BIN,
             locate,
         )
+
+    # Published every start, so the menu can never be older than the code.
+    refresh_menus()
 
     standing = adopt_schedule()
     if standing is not None:

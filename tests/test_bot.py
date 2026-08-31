@@ -204,6 +204,7 @@ os.environ.update(
 )
 sys.path.insert(0, str(REPO))
 bot = importlib.import_module("telegram_claude_bot")
+bot_commands = importlib.import_module("bot_commands")
 bot.API_BASE = f"http://127.0.0.1:{srv.server_address[1]}/bottest-token"
 bot.PROGRESS_INTERVAL = 0.05  # force progress edits to fire during the test
 bot.FILE_API_BASE = f"http://127.0.0.1:{srv.server_address[1]}/file/bottest-token"
@@ -509,6 +510,96 @@ check("an unusable lock path never blocks startup", survived)
 
 bot.LOCK_PATH = real_lock_path
 
+
+# --- the / menu: in step with the code, and yours to choose ------------------
+
+# Telegram keeps the menu on its own servers, so a command added to the code
+# stayed invisible until somebody re-ran the wizard. The bot publishes it now.
+mark = len(sent)
+bot.refresh_menus()
+menus = [p for m, p in sent[mark:] if m == "setMyCommands"]
+check("startup publishes a menu", len(menus) >= 1, len(menus))
+published = [c["command"] for c in menus[0]["commands"]]
+check("the published menu comes from the catalogue",
+      set(published) <= set(bot_commands.NAMES), published)
+check("the newest commands are in it",
+      {"cycle", "schedule", "shots"} <= set(published), published)
+check("the first publish is for everyone", "scope" not in menus[0], menus[0])
+
+check("a chat with no choice gets the default",
+      bot.chat_menu("555") == list(bot_commands.DEFAULT_MENU), bot.chat_menu("555"))
+
+mark = len(sent)
+push(555, "/menu")
+snap = wait_for(lambda s: any("In your menu now" in t for t in texts(s[mark:])), timeout=20)
+listing = next(t for t in texts(snap[mark:]) if "In your menu now" in t)
+check("/menu shows what is in the menu", "/screenshot" in listing, listing)
+check("and what else could be", "not in the menu" in listing, listing)
+
+mark = len(sent)
+push(555, "/menu screenshot cycle sys")
+snap = wait_for(lambda s: any("Your menu is now" in t for t in texts(s[mark:])), timeout=20)
+check("a chosen menu is stored", read_state()["555"]["menu"] == ["screenshot", "sys", "cycle"],
+      read_state()["555"].get("menu"))
+sent_menu = [p for m, p in snap[mark:] if m == "setMyCommands"][-1]
+check("it is published for this chat only",
+      sent_menu.get("scope", {}).get("type") == "chat", sent_menu)
+check("addressed to the right chat",
+      str(sent_menu.get("scope", {}).get("chat_id")) == "555", sent_menu)
+check("with exactly what was asked for",
+      [c["command"] for c in sent_menu["commands"]] == ["screenshot", "sys", "cycle"],
+      sent_menu["commands"])
+
+# Typed in any order, the menu reads in catalogue order.
+mark = len(sent)
+push(555, "/menu sys screenshot")
+snap = wait_for(lambda s: any("Your menu is now" in t for t in texts(s[mark:])), timeout=20)
+check("the order is the catalogue's, not the typing order",
+      read_state()["555"]["menu"] == ["screenshot", "sys"], read_state()["555"]["menu"])
+
+# A slash in front, or commas between, is what people actually type.
+mark = len(sent)
+push(555, "/menu /sys, /help")
+snap = wait_for(lambda s: any("Your menu is now" in t for t in texts(s[mark:])), timeout=20)
+check("slashes and commas are tolerated",
+      read_state()["555"]["menu"] == ["sys", "help"], read_state()["555"]["menu"])
+
+mark = len(sent)
+push(555, "/menu sys nonsense")
+snap = wait_for(lambda s: any("No such command" in t for t in texts(s[mark:])), timeout=20)
+check("an unknown name changes nothing",
+      read_state()["555"]["menu"] == ["sys", "help"], read_state()["555"]["menu"])
+check("and the unknown one is named",
+      any("/nonsense" in t for t in texts(snap[mark:])), texts(snap[mark:]))
+
+mark = len(sent)
+push(555, "/menu all")
+snap = wait_for(lambda s: any("Your menu is now" in t for t in texts(s[mark:])), timeout=20)
+check("all means every command", read_state()["555"]["menu"] == list(bot_commands.NAMES),
+      read_state()["555"]["menu"])
+
+mark = len(sent)
+push(555, "/menu reset")
+snap = wait_for(lambda s: any("Your menu is now" in t for t in texts(s[mark:])), timeout=20)
+check("reset forgets the choice", read_state()["555"].get("menu") is None,
+      read_state()["555"].get("menu"))
+check("and goes back to the default", bot.chat_menu("555") == list(bot_commands.DEFAULT_MENU))
+
+# A stored name that no longer exists must not be published.
+bot.state.update("555", menu=["sys", "removed_command"])
+check("a stale stored name is dropped", bot.chat_menu("555") == ["sys"], bot.chat_menu("555"))
+bot.state.update("555", menu=None)
+
+# Telegram refusing the menu must not leave a lie behind.
+mark = len(sent)
+reject.add("setMyCommands")
+push(555, "/menu sys")
+snap = wait_for(lambda s: any("would not take" in t for t in texts(s[mark:])), timeout=20)
+check("a refused menu says so", any("Nothing changed" in t for t in texts(snap[mark:])),
+      texts(snap[mark:]))
+reject.discard("setMyCommands")
+bot.state.update("555", menu=None)
+
 # --- /version: which copy of the code is answering ---------------------------
 
 # Two clones of this repo are indistinguishable from the chat, so the bot has
@@ -553,6 +644,9 @@ mark = len(sent)
 push(555, "/home/user/notes.txt tell me what is in this")
 snap = wait_for(lambda s: argv_lines() != [], timeout=25)
 check("a path still runs as a task", argv_lines() != [], argv_lines())
+# Let it finish here: its own end-of-task photo would otherwise arrive in the
+# middle of a later check and be mistaken for that check's photo.
+wait_for(lambda s: any("Done. Prompt was" in t for t in texts(s[mark:])), timeout=30)
 
 # The list behind the suggestions has to match what the chain really accepts.
 import inspect as _inspect
