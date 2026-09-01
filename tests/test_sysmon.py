@@ -732,6 +732,36 @@ sysmon.wake_timers_allowed = real_allowed_a
 sysmon._powershell = real_ps_a
 sysmon.IS_WINDOWS = real_win_a
 
+
+# When the next wake lands, straight from Task Scheduler.
+check("no next wake off Windows", sysmon.IS_WINDOWS or sysmon.next_wake_time() is None)
+
+real_ps_nw = sysmon._powershell
+real_win_nw = sysmon.IS_WINDOWS
+sysmon.IS_WINDOWS = True
+
+sysmon._powershell = lambda script, timeout=30: (0, "20:00", "")
+check("a time comes back as it is", sysmon.next_wake_time() == "20:00")
+
+sysmon._powershell = lambda script, timeout=30: (0, "", "")
+check("no scheduled task means no time", sysmon.next_wake_time() is None)
+
+sysmon._powershell = lambda script, timeout=30: (0, "sometime tomorrow", "")
+check("an answer that is not a time is refused", sysmon.next_wake_time() is None)
+
+sysmon._powershell = lambda script, timeout=30: (1, "", "boom")
+check("a failed lookup is not a guess", sysmon.next_wake_time() is None)
+
+asked_nw: list[str] = []
+sysmon._powershell = lambda script, timeout=30: (asked_nw.append(script), (0, "07:00", ""))[1]
+sysmon.next_wake_time()
+check("it asks about the standing task, not the one-off alarm",
+      sysmon.WAKE_TASK_NAME in asked_nw[-1] and sysmon.WAKE_ONCE_TASK not in asked_nw[-1],
+      asked_nw[-1])
+
+sysmon._powershell = real_ps_nw
+sysmon.IS_WINDOWS = real_win_nw
+
 print()
 if failures:
     print(f"{len(failures)} check(s) FAILED: {failures}")

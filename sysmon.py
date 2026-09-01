@@ -1312,6 +1312,24 @@ def install_wake_schedule(
     )
 
 
+def next_wake_time() -> str | None:
+    """When the standing schedule will next wake the machine, as HH:MM.
+
+    "Some time in the next hour" is not an answer anyone can plan around, and
+    Task Scheduler already knows the exact minute.
+    """
+    if not IS_WINDOWS:
+        return None
+    code, out, _ = _powershell(
+        f"$t = Get-ScheduledTask -TaskName {ps_quote(WAKE_TASK_NAME)} "
+        "-ErrorAction SilentlyContinue; "
+        "if ($t) { ($t | Get-ScheduledTaskInfo).NextRunTime.ToString('HH:mm') }",
+        timeout=40,
+    )
+    when = out.strip().splitlines()[-1].strip() if out.strip() else ""
+    return when if re.fullmatch(r"\d{2}:\d{2}", when) else None
+
+
 def wake_schedule_minutes() -> int | None:
     """The interval of the standing schedule, or None when there is none."""
     if not IS_WINDOWS:

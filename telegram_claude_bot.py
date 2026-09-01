@@ -2072,12 +2072,16 @@ def do_schedule(chat_id: str, arg: str) -> None:
 
     if choice in ("", "status"):
         minutes = sysmon.wake_schedule_minutes()
+        if minutes is None:
+            send_message(chat_id, SCHEDULE_USAGE)
+            return
+        when = sysmon.next_wake_time()
         send_message(
             chat_id,
             f"Windows wakes this machine every {minutes} minutes.\n"
-            "Send /schedule off to stop."
-            if minutes is not None
-            else SCHEDULE_USAGE,
+            + (f"Next wake: {when}. Anything you send before then is answered "
+               "at that point.\n" if when else "")
+            + "Send /schedule off to stop.",
         )
         return
 
@@ -2107,6 +2111,7 @@ def do_schedule(chat_id: str, arg: str) -> None:
         return
 
     adopt_schedule()
+    upcoming = sysmon.next_wake_time()
     window = quiet_hours()
     quiet_note = (
         f"\nThose asleep hours are the quiet hours you set ({clock(window[0])} to "
@@ -2118,7 +2123,8 @@ def do_schedule(chat_id: str, arg: str) -> None:
         "You do not have to tell me anything before you leave any more: when the "
         "machine sleeps, it comes back up on its own, looks for a message, and "
         f"goes back to sleep if there is none.\nAsk for anything and you will "
-        f"have an answer within {minutes} minutes.",
+        f"have an answer within {minutes} minutes."
+        + (f"\nNext wake: {upcoming}." if upcoming else ""),
     )
 
 

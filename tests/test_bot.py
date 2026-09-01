@@ -1851,6 +1851,33 @@ mark = len(sent)
 push(555, "/schedule")
 snap = wait_for(lambda s: any("every 60 minutes" in t for t in texts(s[mark:])), timeout=20)
 check("/schedule reports the standing schedule", bot.cycle_state() == 60)
+# "Some time in the next hour" is not something anyone can plan around, and
+# Task Scheduler already knows the exact minute.
+bot.sysmon.next_wake_time = lambda: "20:00"
+mark = len(sent)
+push(555, "/schedule")
+snap = wait_for(lambda s: any("every 60 minutes" in t for t in texts(s[mark:])), timeout=20)
+status = next(t for t in texts(snap[mark:]) if "every 60 minutes" in t)
+check("the status says when it will next be up", "Next wake: 20:00" in status, status)
+check("and what that means for a message sent now",
+      "answered at that point" in status, status)
+
+mark = len(sent)
+push(555, "/schedule 60")
+snap = wait_for(lambda s: any("Awake hours" in t or "wake this machine every 60" in t
+                              for t in texts(s[mark:])), timeout=20)
+check("setting one up says the same",
+      any("Next wake: 20:00" in t for t in texts(snap[mark:])), texts(snap[mark:]))
+
+# A machine that cannot say leaves the line out rather than guessing.
+bot.sysmon.next_wake_time = lambda: None
+mark = len(sent)
+push(555, "/schedule")
+snap = wait_for(lambda s: any("every 60 minutes" in t for t in texts(s[mark:])), timeout=20)
+status = next(t for t in texts(snap[mark:]) if "every 60 minutes" in t)
+check("an unknown next wake is simply not mentioned", "Next wake" not in status, status)
+check("and the rest of the status still stands", "/schedule off" in status, status)
+
 
 # A restart must come back into the same arrangement without being told.
 bot.stop_cycle()
