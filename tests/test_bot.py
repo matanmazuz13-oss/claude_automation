@@ -417,6 +417,7 @@ check("/help lists /schedule", "/schedule" in help_text)
 check("/help lists /wakers", "/wakers" in help_text)
 check("/help lists /quiet", "/quiet" in help_text)
 check("/help lists /wakeup", "/wakeup" in help_text)
+check("/help lists /find", "/find" in help_text)
 check("/help fits in one message", 0 < len(help_text) < 4000, len(help_text))
 
 push(555, "/sys")
@@ -515,6 +516,93 @@ bot.LOCK_PATH = real_lock_path
 
 
 
+
+# --- reaching files from a phone ---------------------------------------------
+
+# Away from the machine, the question is nearly always "where is that file"
+# and "send it to me", and a full path typed on a phone is not the answer.
+work_before_files = read_state()["555"].get("work_dir")
+bot.state.update("555", work_dir=str(WORK))
+FILES = WORK / "papers"
+FILES.mkdir(exist_ok=True)
+(FILES / "homework.docx").write_text("essay")
+(FILES / "homework-old.docx").write_text("draft")
+(FILES / "budget.xlsx").write_text("numbers")
+noise = FILES / "node_modules"
+noise.mkdir(exist_ok=True)
+(noise / "homework.docx").write_text("not this one")
+
+mark = len(sent)
+push(555, f"/find homework")
+snap = wait_for(lambda s: any("match" in t for t in texts(s[mark:])), timeout=30)
+answer = next(t for t in texts(snap[mark:]) if "match" in t)
+check("/find finds the file", "homework.docx" in answer, answer)
+check("and its near neighbours too", "homework-old.docx" in answer, answer)
+check("but not what it was not asked for", "budget.xlsx" not in answer, answer)
+check("folders nobody searches are skipped", "node_modules" not in answer, answer)
+check("the exact name comes first",
+      answer.index("homework.docx") < answer.index("homework-old.docx"), answer)
+check("it says how to fetch one", "/get" in answer, answer)
+
+mark = len(sent)
+push(555, "/find")
+snap = wait_for(lambda s: any("Usage: /find" in t for t in texts(s[mark:])), timeout=20)
+check("/find with nothing explains itself",
+      any("Usage: /find" in t for t in texts(snap[mark:])))
+
+mark = len(sent)
+push(555, "/find zzzznothing")
+snap = wait_for(lambda s: any("Nothing named" in t for t in texts(s[mark:])), timeout=30)
+check("a miss says where it looked",
+      any(str(WORK) in t for t in texts(snap[mark:])), texts(snap[mark:]))
+
+mark = len(sent)
+push(555, "/recent 5")
+snap = wait_for(lambda s: any("Last" in t and "changed" in t for t in texts(s[mark:])),
+                timeout=30)
+recent = next(t for t in texts(snap[mark:]) if "changed" in t)
+check("/recent lists the newest files", "homework" in recent or "budget" in recent, recent)
+check("with a size and a time on each row",
+      re.search(r"\d\d-\d\d \d\d:\d\d", recent) is not None, recent)
+check("it honours the count asked for", recent.count("\n") <= 8, recent)
+
+mark = len(sent)
+push(555, "/recent /no/such/folder")
+snap = wait_for(lambda s: any("Not a folder" in t for t in texts(s[mark:])), timeout=20)
+check("a folder that is not there is refused",
+      any("Not a folder" in t for t in texts(snap[mark:])))
+
+# A whole folder, bundled and sent, because /get is one file at a time.
+mark = len(sent)
+push(555, f"/zip {FILES}")
+snap = wait_for(lambda s: any(m == "sendDocument" for m, _ in s[mark:]), timeout=30)
+docs = [p for m, p in snap[mark:] if m == "sendDocument"]
+check("/zip sends an archive", len(docs) == 1, len(docs))
+check("named after the folder", "papers" in str(docs[0].get("caption", "")), docs[0])
+
+mark = len(sent)
+push(555, "/zip")
+snap = wait_for(lambda s: any("Usage: /zip" in t for t in texts(s[mark:])), timeout=20)
+check("/zip with nothing explains itself", any("Usage: /zip" in t for t in texts(snap[mark:])))
+
+mark = len(sent)
+push(555, f"/zip {FILES / 'homework.docx'}")
+snap = wait_for(lambda s: any("Not a folder" in t for t in texts(s[mark:])), timeout=20)
+check("/zip refuses a single file, since /get already sends one",
+      any("Not a folder" in t for t in texts(snap[mark:])))
+
+# An archive too big for Telegram is left on disk rather than half-sent.
+real_cap = bot.MAX_UPLOAD_BYTES
+bot.MAX_UPLOAD_BYTES = 1
+mark = len(sent)
+push(555, f"/zip {FILES}")
+snap = wait_for(lambda s: any("stops at 50MB" in t for t in texts(s[mark:])), timeout=30)
+check("an oversized zip is not sent",
+      not any(m == "sendDocument" for m, _ in snap[mark:]), [m for m, _ in snap[mark:]])
+check("and its path is handed over instead",
+      any(".zip" in t for t in texts(snap[mark:])), texts(snap[mark:]))
+bot.MAX_UPLOAD_BYTES = real_cap
+bot.state.update("555", work_dir=work_before_files)
 
 # --- /wakeup: an alarm for a time you pick -----------------------------------
 

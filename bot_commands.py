@@ -36,6 +36,9 @@ CATALOGUE: tuple[tuple[str, str], ...] = (
     ("clip", "Read the clipboard, or set it"),
     ("ls", "What is in a folder"),
     ("get", "Send me a file from the machine"),
+    ("find", "Search for a file by name"),
+    ("recent", "The files that changed most recently"),
+    ("zip", "Bundle a folder and send it here"),
     ("status", "What is running right now"),
     ("queue", "How many tasks are waiting"),
     ("stop", "Cancel the running task"),
@@ -59,7 +62,7 @@ DESCRIPTIONS: dict[str, str] = dict(CATALOGUE)
 DEFAULT_MENU: tuple[str, ...] = (
     "screenshot", "sys", "open", "apps", "cycle", "schedule", "shots",
     "awake", "sleep", "wakeup", "wakers", "quiet", "watch", "get", "status",
-    "stop", "new",
+    "find", "recent", "zip", "stop", "new",
     "menu", "update", "help",
 )
 

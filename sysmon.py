@@ -1408,3 +1408,97 @@ def cancel_wake_at() -> tuple[bool, str]:
     if code != 0 or "OK" not in out:
         return False, f"Could not clear the alarm:\n{(err or out).strip()[:300]}"
     return True, "The one-off alarm is gone."
+
+
+# --------------------------------------------------------------------------
+# Reaching files from a phone
+# --------------------------------------------------------------------------
+
+# Folders that hold thousands of files nobody is ever looking for from a chat.
+SKIP_DIRS = {
+    ".git", "__pycache__", "node_modules", ".venv", "venv", "env",
+    "AppData", "Windows", "Program Files", "Program Files (x86)",
+    "$Recycle.Bin", "System Volume Information", "Library", ".cache",
+}
+
+WALK_SECONDS = 20        # a phone is waiting; stop looking before it gives up
+WALK_MAX_FILES = 200_000
+
+
+def walk_files(roots: list[str], deadline: float | None = None):
+    """Every file under these roots, skipping the folders nobody searches.
+
+    Stops at a deadline rather than trying to be complete: a partial answer
+    now beats a perfect one after the chat has timed out.
+    """
+    if deadline is None:
+        deadline = time.time() + WALK_SECONDS
+    seen = 0
+    for root in roots:
+        base = Path(os.path.expanduser(root))
+        if not base.is_dir():
+            continue
+        for dirpath, dirnames, filenames in os.walk(base, onerror=lambda e: None):
+            dirnames[:] = [
+                d for d in dirnames if d not in SKIP_DIRS and not d.startswith(".")
+            ]
+            for name in filenames:
+                yield Path(dirpath) / name
+                seen += 1
+                if seen >= WALK_MAX_FILES:
+                    return
+            if time.time() > deadline:
+                return
+
+
+def find_files(needle: str, roots: list[str], limit: int = 40) -> list[Path]:
+    """Files whose name contains this text, nearest match first."""
+    wanted = needle.strip().lower()
+    if not wanted:
+        return []
+    hits: list[Path] = []
+    for path in walk_files(roots):
+        if wanted in path.name.lower():
+            hits.append(path)
+            if len(hits) >= limit:
+                break
+    # An exact name beats something that merely contains it.
+    hits.sort(key=lambda p: (p.name.lower() != wanted, len(p.name)))
+    return hits
+
+
+def recent_files(roots: list[str], limit: int = 15) -> list[tuple[Path, float, int]]:
+    """The most recently changed files, newest first."""
+    found: list[tuple[Path, float, int]] = []
+    for path in walk_files(roots):
+        try:
+            stat = path.stat()
+        except OSError:
+            continue
+        found.append((path, stat.st_mtime, stat.st_size))
+    found.sort(key=lambda row: row[1], reverse=True)
+    return found[:limit]
+
+
+def describe_files(rows: list[tuple[Path, float, int]]) -> str:
+    lines = []
+    for path, when, size in rows:
+        stamp = time.strftime("%m-%d %H:%M", time.localtime(when))
+        lines.append(f"{stamp}  {human_bytes(size):>8}  {path}")
+    return "\n".join(lines)
+
+
+def zip_folder(path: str, into: str | None = None) -> tuple[bool, str]:
+    """Bundle a folder into a zip and return where it landed."""
+    source = Path(os.path.expanduser(path))
+    if not source.is_dir():
+        return False, f"Not a folder:\n{source}"
+
+    target_dir = Path(into) if into else Path(tempfile.gettempdir())
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    base = target_dir / f"{source.name or 'folder'}-{stamp}"
+    try:
+        made = shutil.make_archive(str(base), "zip", root_dir=str(source))
+    except (OSError, ValueError) as exc:
+        return False, f"Could not zip it: {exc}"
+    return True, made

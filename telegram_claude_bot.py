@@ -768,6 +768,9 @@ Telling you first:
 Files:
 /ls <path> - what is in a folder
 /get <path> - send me that file
+/find <name> - search for a file anywhere I can reach
+/recent - the files that changed most recently
+/zip <folder> - bundle a folder and send it here
 
 Watching the machine:
 /screenshot - a picture of the screen right now (or just ask for one)
@@ -847,6 +850,7 @@ KNOWN_COMMANDS = (
     "unwatch", "clip", "clipboard", "ls", "dir", "files", "get",
     "version", "ver", "schedule", "menu", "update", "restart",
     "wakers", "waketimers", "quiet", "wakeup", "alarm",
+    "find", "recent", "latest", "zip",
 )
 
 
@@ -963,6 +967,12 @@ def handle_command(chat_id: str, text: str) -> bool:
         spawn(lambda: do_ls(chat_id, arg))
     elif cmd == "get":
         spawn(lambda: do_get(chat_id, arg))
+    elif cmd == "find":
+        spawn(lambda: do_find(chat_id, arg))
+    elif cmd in ("recent", "latest"):
+        spawn(lambda: do_recent(chat_id, arg))
+    elif cmd == "zip":
+        spawn(lambda: do_zip(chat_id, arg))
 
     else:
         # Handing an unknown slash command to Claude gets you Claude's own
@@ -1146,6 +1156,126 @@ def do_get(chat_id: str, arg: str) -> None:
         send_message(chat_id, f"Could not read it: {exc}")
         return
     send_document(chat_id, path.name, content, caption=f"{sysmon.human_bytes(size)}")
+
+
+def reachable_roots(chat_id: str) -> list[str]:
+    """Everywhere this chat may look: the working directory and what it was
+    explicitly given on top of it."""
+    entry = state.get(chat_id)
+    roots = [entry.get("work_dir") or DEFAULT_WORK_DIR]
+    roots.extend(EXTRA_DIRS)
+    seen: list[str] = []
+    for root in roots:
+        if root and root not in seen:
+            seen.append(root)
+    return seen
+
+
+def do_find(chat_id: str, arg: str) -> None:
+    needle = arg.strip()
+    if not needle:
+        send_message(
+            chat_id,
+            "Usage: /find <part of a name>\nFor example: /find homework\n"
+            "Looks through the working directory and any folder you granted "
+            "on top of it.",
+        )
+        return
+
+    send_chat_action(chat_id, "typing")
+    roots = reachable_roots(chat_id)
+    hits = sysmon.find_files(needle, roots)
+    if not hits:
+        send_message(
+            chat_id,
+            f"Nothing named like {needle} under:\n" + "\n".join(roots)
+            + "\n\nAdd folders with EXTRA_DIRS in .env if it lives elsewhere.",
+        )
+        return
+    listing = "\n".join(str(path) for path in hits)
+    send_long(
+        chat_id,
+        f"{len(hits)} match(es) for {needle}:\n{listing}\n\n"
+        "Send /get <path> for any of them.",
+        "matches",
+    )
+
+
+def do_recent(chat_id: str, arg: str) -> None:
+    words = arg.split()
+    limit = 15
+    if words and words[-1].isdigit():
+        limit = max(1, min(int(words[-1]), 50))
+        words = words[:-1]
+
+    if words:
+        folder = Path(os.path.expanduser(" ".join(words)))
+        if not folder.is_absolute():
+            folder = Path(state.get(chat_id).get("work_dir") or DEFAULT_WORK_DIR) / folder
+        if not folder.is_dir():
+            send_message(chat_id, f"Not a folder:\n{folder}")
+            return
+        roots = [str(folder)]
+    else:
+        roots = reachable_roots(chat_id)
+
+    send_chat_action(chat_id, "typing")
+    rows = sysmon.recent_files(roots, limit)
+    if not rows:
+        send_message(chat_id, "Nothing there.\n" + "\n".join(roots))
+        return
+    send_long(
+        chat_id,
+        f"Last {len(rows)} changed:\n{sysmon.describe_files(rows)}\n\n"
+        "Send /get <path> for any of them.",
+        "recent",
+    )
+
+
+def do_zip(chat_id: str, arg: str) -> None:
+    if not arg.strip():
+        send_message(
+            chat_id,
+            "Usage: /zip <folder>\nBundles the folder and sends it here.\n"
+            "For a single file, /get is enough.",
+        )
+        return
+
+    folder = Path(os.path.expanduser(arg.strip().strip('"').strip("'")))
+    if not folder.is_absolute():
+        folder = Path(state.get(chat_id).get("work_dir") or DEFAULT_WORK_DIR) / folder
+
+    send_chat_action(chat_id, "upload_document")
+    okay, made = sysmon.zip_folder(str(folder))
+    if not okay:
+        send_message(chat_id, made)
+        return
+
+    archive = Path(made)
+    try:
+        size = archive.stat().st_size
+        content = archive.read_bytes() if size <= MAX_UPLOAD_BYTES else b""
+    except OSError as exc:
+        send_message(chat_id, f"Could not read the zip: {exc}")
+        return
+
+    if not content:
+        # Too big to send, so it stays on disk where it can still be useful.
+        send_message(
+            chat_id,
+            f"{folder.name} zips to {sysmon.human_bytes(size)}, and Telegram stops "
+            "at 50MB.\nThe zip is waiting at:\n" + made,
+        )
+        return
+
+    send_document(chat_id, archive.name, content,
+                  caption=f"{folder.name} - {sysmon.human_bytes(size)}")
+    # It only existed to be sent. A temp folder filling with old zips helps
+    # nobody, least of all a disk that may already be under a watch.
+    try:
+        archive.unlink()
+    except OSError:
+        pass
 
 
 def do_screenshot(chat_id: str) -> None:
