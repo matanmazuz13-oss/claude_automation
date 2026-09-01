@@ -744,6 +744,94 @@ snap = wait_for(lambda s: any("Could not set" in t for t in texts(s[mark:])), ti
 check("a refused alarm is not claimed as set",
       not any("Alarm set" in t for t in texts(snap[mark:])), texts(snap[mark:]))
 
+# --- noticing that a newer version exists ------------------------------------
+
+# A command built but not pulled answers exactly like one that was never
+# built, and from the chat there is no way to tell the two apart. So the bot
+# looks for itself rather than waiting to be asked.
+real_git_uc = bot.git
+bot.state.update(bot.MACHINE_KEY, update_told=None, quiet=None)
+bot._last_update_check = 0.0
+
+git_log_uc: list[tuple] = []
+
+
+def _git_behind(*args, timeout=120):
+    git_log_uc.append(args)
+    if args[0] == "fetch":
+        return 0, ""
+    if args[0] == "rev-parse":
+        return 0, "abc123def456"
+    if args[0] == "log":
+        return 0, "f2ee301 Capture the whole desktop\n5758814 Say something when the alarm"
+    return 1, ""
+
+
+bot.git = _git_behind
+mark = len(sent)
+bot.check_for_updates(force=True)
+said = texts(sent[mark:])
+check("a newer version is announced", any("newer version" in t for t in said), said)
+check("with how many commits", any("2 commit" in t for t in said), said)
+check("and what they were", any("Capture the whole desktop" in t for t in said), said)
+check("and what to do about it", any("/update" in t for t in said), said)
+check("it fetched before deciding", ("fetch", "--quiet") in git_log_uc, git_log_uc)
+
+# Once per version, not once per check.
+mark = len(sent)
+bot.check_for_updates(force=True)
+check("the same version is not announced twice",
+      not any("newer version" in t for t in texts(sent[mark:])), texts(sent[mark:]))
+
+# A newer commit than the one already mentioned is worth mentioning.
+bot.git = lambda *a, timeout=120: (
+    (0, "") if a[0] == "fetch"
+    else (0, "999zzz") if a[0] == "rev-parse"
+    else (0, "aaa1111 Something newer")
+)
+mark = len(sent)
+bot.check_for_updates(force=True)
+check("a version after that one is announced",
+      any("Something newer" in t for t in texts(sent[mark:])), texts(sent[mark:]))
+
+# Nothing waiting is silence, not a message saying so.
+bot.git = lambda *a, timeout=120: (
+    (0, "") if a[0] == "fetch" else (0, "999zzz") if a[0] == "rev-parse" else (0, "")
+)
+mark = len(sent)
+bot.check_for_updates(force=True)
+check("being up to date is not worth a message",
+      not any("newer version" in t for t in texts(sent[mark:])), texts(sent[mark:]))
+
+# No network, no noise.
+bot.git = lambda *a, timeout=120: (128, "fatal: could not read from remote")
+mark = len(sent)
+bot.check_for_updates(force=True)
+check("a failed fetch says nothing at all",
+      not any("newer version" in t for t in texts(sent[mark:])), texts(sent[mark:]))
+
+# Not at three in the morning.
+bot.git = _git_behind
+bot.state.update(bot.MACHINE_KEY, update_told=None)
+real_quiet_uc = bot.in_quiet_hours
+bot.in_quiet_hours = lambda now=None: True
+mark = len(sent)
+bot.check_for_updates(force=True)
+check("quiet hours are quiet about this too",
+      not any("newer version" in t for t in texts(sent[mark:])), texts(sent[mark:]))
+bot.in_quiet_hours = real_quiet_uc
+
+# And it does not go looking on every round of the loop.
+bot.state.update(bot.MACHINE_KEY, update_told=None)
+bot._last_update_check = time.time()
+git_log_uc.clear()
+bot.check_for_updates()
+check("checks are spaced out, not run every tick", git_log_uc == [], git_log_uc)
+check("six hours apart", bot.UPDATE_CHECK_SECONDS == 6 * 3600, bot.UPDATE_CHECK_SECONDS)
+
+bot.git = real_git_uc
+bot.state.update(bot.MACHINE_KEY, update_told=None)
+
 # --- the wake you actually asked for -----------------------------------------
 
 # Every other wake is background noise; this one is the moment you were

@@ -2326,6 +2326,60 @@ def alarm_came_due() -> bool:
     return True
 
 
+# --------------------------------------------------------------------------
+# Noticing that a newer version exists
+# --------------------------------------------------------------------------
+
+# A command built but not pulled answers exactly like a command that was never
+# built, and the person on the other end has no way to tell the difference.
+# So the bot goes and looks, rather than waiting to be asked.
+
+UPDATE_CHECK_SECONDS = 6 * 3600
+_last_update_check = 0.0
+
+
+def updates_waiting() -> tuple[str, str] | None:
+    """(remote head, one line per commit) when the branch is ahead of us."""
+    code, _ = git("fetch", "--quiet", timeout=90)
+    if code != 0:
+        return None
+    code, head = git("rev-parse", "@{u}")
+    if code != 0 or not head.strip():
+        return None
+    code, listing = git("log", "--oneline", "HEAD..@{u}")
+    if code != 0 or not listing.strip():
+        return None
+    return head.split()[0], listing.strip()
+
+
+def check_for_updates(force: bool = False) -> None:
+    """Say once, quietly, that there is something newer to pull."""
+    global _last_update_check
+    if not force and time.time() - _last_update_check < UPDATE_CHECK_SECONDS:
+        return
+    _last_update_check = time.time()
+
+    if in_quiet_hours():
+        return
+
+    found = updates_waiting()
+    if found is None:
+        return
+    head, listing = found
+
+    # Once per version, not once per check.
+    if state.get(MACHINE_KEY).get("update_told") == head:
+        return
+    state.update(MACHINE_KEY, update_told=head)
+
+    lines = listing.splitlines()
+    announce(
+        f"There is a newer version of me - {len(lines)} commit(s) waiting:\n"
+        + "\n".join(lines[:8])[:800]
+        + "\n\nSend /update when you want it."
+    )
+
+
 def watch_tick(gap: float) -> None:
     """One round of the background loop, given how long since the last one."""
     # The clock jumping far further than we slept means the machine was
@@ -2381,6 +2435,11 @@ def watch_tick(gap: float) -> None:
         check_watches()
     except Exception:
         log.exception("watch check failed")
+
+    try:
+        check_for_updates()
+    except Exception:
+        log.exception("update check failed")
 
 
 def announce(message: str) -> None:
