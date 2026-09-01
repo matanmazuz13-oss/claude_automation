@@ -793,6 +793,10 @@ check("nothing close means no guess", not any("Did you mean" in t for t in texts
 check("an unknown command never becomes a task", argv_lines() == [], argv_lines())
 check("it says how to send it as a task anyway",
       any("without the slash" in t for t in texts(snap[mark:])))
+# A command that exists in the code but not in this process looks exactly the
+# same from the chat, and the fix is one message rather than a trip to the PC.
+check("it points at /update, the usual reason a command is missing",
+      any("/update" in t for t in texts(snap[mark:])), texts(snap[mark:]))
 
 # A path is not a command, and must still reach Claude.
 mark = len(sent)

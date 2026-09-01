@@ -970,7 +970,9 @@ def handle_command(chat_id: str, text: str) -> bool:
             chat_id,
             f"I do not have a /{cmd} command.{hint}\n"
             "Send /help for the list.\n"
-            "If you meant it as a task for Claude, send it without the slash.",
+            "If it was just built for you, send /update - I am running the code "
+            "that was on disk when I started.\n"
+            "And if you meant it as a task for Claude, send it without the slash.",
         )
     return True
 
