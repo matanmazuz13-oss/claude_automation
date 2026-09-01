@@ -676,6 +676,58 @@ check("and claims no timers it could not see", "None." in report, report)
 sysmon._run = real_run_w
 sysmon.IS_WINDOWS = real_win_w
 
+
+# --- the one-off alarm -------------------------------------------------------
+
+check("an alarm is Windows-only off Windows",
+      sysmon.IS_WINDOWS or sysmon.schedule_wake_at(30)[0] is False)
+
+real_ps_a = sysmon._powershell
+real_win_a = sysmon.IS_WINDOWS
+real_allowed_a = sysmon.wake_timers_allowed
+sysmon.IS_WINDOWS = True
+sysmon.wake_timers_allowed = lambda: True
+alarm_scripts: list[str] = []
+
+sysmon._powershell = lambda script, timeout=30: (alarm_scripts.append(script), (0, "14:30", ""))[1]
+okay, message = sysmon.schedule_wake_at(45)
+check("the alarm is set", okay, message)
+script = alarm_scripts[-1]
+check("it wakes the machine", "-WakeToRun" in script, script)
+check("once, not repeatedly", "-Once" in script and "Repetition" not in script, script)
+check("at the distance asked for", "AddMinutes(45)" in script, script)
+check("the reply names the time it will wake", "at 14:30" in message, message)
+
+check("a time already gone is refused", sysmon.schedule_wake_at(0)[0] is False)
+
+sysmon._powershell = lambda script, timeout=30: (0, "not a time", "")
+okay, message = sysmon.schedule_wake_at(45)
+check("an answer that is not a time is a failure", not okay, message)
+check("and says so plainly", "Could not set the alarm" in message, message)
+
+sysmon._powershell = lambda script, timeout=30: (1, "", "Access is denied.")
+okay, message = sysmon.schedule_wake_at(45)
+check("a refused alarm passes on what Windows said", "Access is denied" in message, message)
+
+alarm_scripts.clear()
+sysmon._powershell = lambda script, timeout=30: (alarm_scripts.append(script), (0, "OK", ""))[1]
+okay, message = sysmon.cancel_wake_at()
+check("the alarm can be cleared", okay, message)
+check("by unregistering its own task",
+      "Unregister-ScheduledTask" in alarm_scripts[-1]
+      and sysmon.WAKE_ONCE_TASK in alarm_scripts[-1], alarm_scripts[-1])
+check("which is not the standing schedule's task",
+      sysmon.WAKE_ONCE_TASK != sysmon.WAKE_TASK_NAME)
+
+sysmon.wake_timers_allowed = lambda: False
+sysmon._powershell = lambda script, timeout=30: (0, "14:30", "")
+check("a machine that ignores wake timers is warned here too",
+      "Allow wake timers" in sysmon.schedule_wake_at(45)[1])
+
+sysmon.wake_timers_allowed = real_allowed_a
+sysmon._powershell = real_ps_a
+sysmon.IS_WINDOWS = real_win_a
+
 print()
 if failures:
     print(f"{len(failures)} check(s) FAILED: {failures}")

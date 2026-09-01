@@ -757,6 +757,7 @@ Controlling the machine:
 /schedule 60 - the same, kept by Windows: survives restarts and crashes
 /wakers - what is allowed to wake this machine, and what woke it last
 /quiet 23:00 07:00 - no wake notices and no holding it up at night
+/wakeup 14:30 - wake the machine at a time you pick (or /wakeup 45 for minutes)
 /shots on|off - a picture of the screen after every task (on by default)
 /clip - read the clipboard;  /clip <text> - set it
 
@@ -845,7 +846,7 @@ KNOWN_COMMANDS = (
     "sleep", "wake", "cycle", "shots", "watch", "watches", "watching",
     "unwatch", "clip", "clipboard", "ls", "dir", "files", "get",
     "version", "ver", "schedule", "menu", "update", "restart",
-    "wakers", "waketimers", "quiet",
+    "wakers", "waketimers", "quiet", "wakeup", "alarm",
 )
 
 
@@ -936,6 +937,8 @@ def handle_command(chat_id: str, text: str) -> bool:
         spawn(lambda: do_schedule(chat_id, arg))
     elif cmd == "quiet":
         do_quiet(chat_id, arg)
+    elif cmd in ("wakeup", "alarm"):
+        spawn(lambda: do_wakeup(chat_id, arg))
     elif cmd in ("wakers", "waketimers"):
         spawn(lambda: send_long(chat_id, sysmon.wake_sources(), "wake sources"))
     elif cmd == "shots":
@@ -1785,6 +1788,61 @@ def waking_hours() -> tuple[int | None, int | None]:
         return None, None
     quiet_start, quiet_end = window
     return quiet_end, (quiet_start - quiet_end) % (24 * 60)
+
+
+WAKEUP_USAGE = (
+    "Usage:\n"
+    "/wakeup 14:30    wake the machine at half past two\n"
+    "/wakeup 45       wake it in 45 minutes\n"
+    "/wakeup off      forget the alarm\n\n"
+    "A sleeping machine cannot hear you, so the alarm has to be set while it is "
+    "awake - which includes the couple of minutes it is up on each /schedule "
+    "check. Send this any time: it is picked up on the next one."
+)
+
+
+def minutes_until(text: str) -> int | None:
+    """Minutes from now to what was asked for: a clock time, or a count."""
+    if ":" in text or "." in text:
+        target = parse_clock(text)
+        if target is None:
+            return None
+        now = time.localtime()
+        # The same time tomorrow if today's has already gone by.
+        return (target - (now.tm_hour * 60 + now.tm_min)) % (24 * 60) or 24 * 60
+    if text.isdigit():
+        return int(text)
+    return None
+
+
+def do_wakeup(chat_id: str, arg: str) -> None:
+    choice = arg.strip().lower()
+
+    if not choice:
+        send_message(chat_id, WAKEUP_USAGE)
+        return
+
+    if choice in ("off", "cancel", "stop"):
+        send_message(chat_id, sysmon.cancel_wake_at()[1])
+        return
+
+    minutes = minutes_until(choice)
+    if minutes is None or minutes < 1:
+        send_message(chat_id, WAKEUP_USAGE)
+        return
+    if minutes > 7 * 24 * 60:
+        send_message(chat_id, "That is more than a week out. Pick something nearer.")
+        return
+
+    okay, message = sysmon.schedule_wake_at(minutes)
+    if not okay:
+        send_message(chat_id, message)
+        return
+    send_message(
+        chat_id,
+        f"{message}\nThat is {sysmon.human_duration(minutes * 60)} from now.\n"
+        "Send /wakeup off to call it off.",
+    )
 
 
 def do_schedule(chat_id: str, arg: str) -> None:

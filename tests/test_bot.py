@@ -416,6 +416,7 @@ check("/help lists /version", "/version" in help_text)
 check("/help lists /schedule", "/schedule" in help_text)
 check("/help lists /wakers", "/wakers" in help_text)
 check("/help lists /quiet", "/quiet" in help_text)
+check("/help lists /wakeup", "/wakeup" in help_text)
 check("/help fits in one message", 0 < len(help_text) < 4000, len(help_text))
 
 push(555, "/sys")
@@ -514,6 +515,71 @@ bot.LOCK_PATH = real_lock_path
 
 
 
+
+# --- /wakeup: an alarm for a time you pick -----------------------------------
+
+alarms: list[int] = []
+cancelled_alarms: list[int] = []
+bot.sysmon.schedule_wake_at = lambda m: (
+    alarms.append(m), (True, "Alarm set. The machine will wake itself at 14:30.")
+)[1]
+bot.sysmon.cancel_wake_at = lambda: (
+    cancelled_alarms.append(1), (True, "The one-off alarm is gone.")
+)[1]
+
+# A count of minutes, and a time on the clock, both from the same command.
+check("a count of minutes is taken as such", bot.minutes_until("45") == 45)
+check("a clock time is measured from now", isinstance(bot.minutes_until("14:30"), int))
+check("a time already past today lands tomorrow",
+      0 < bot.minutes_until(time.strftime("%H:%M")) <= 24 * 60,
+      bot.minutes_until(time.strftime("%H:%M")))
+check("nonsense is not a time", bot.minutes_until("soon") is None)
+check("an impossible clock time is refused", bot.minutes_until("99:99") is None)
+
+mark = len(sent)
+push(555, "/wakeup 45")
+snap = wait_for(lambda s: any("Alarm set" in t for t in texts(s[mark:])), timeout=20)
+check("/wakeup 45 sets an alarm for 45 minutes", alarms == [45], alarms)
+check("and says how far off that is",
+      any("45m" in t for t in texts(snap[mark:])), texts(snap[mark:]))
+
+alarms.clear()
+mark = len(sent)
+push(555, "/wakeup 14:30")
+snap = wait_for(lambda s: any("Alarm set" in t for t in texts(s[mark:])), timeout=20)
+check("a clock time also sets one", len(alarms) == 1, alarms)
+check("never in the past", alarms[0] > 0, alarms)
+
+alarms.clear()
+mark = len(sent)
+push(555, "/wakeup")
+snap = wait_for(lambda s: any("Usage:" in t for t in texts(s[mark:])), timeout=20)
+check("/wakeup alone explains itself", alarms == [], alarms)
+check("and says why it must be set while awake",
+      any("cannot hear you" in t for t in texts(snap[mark:])), texts(snap[mark:]))
+
+mark = len(sent)
+push(555, "/wakeup tomorrow morning")
+snap = wait_for(lambda s: any("Usage:" in t for t in texts(s[mark:])), timeout=20)
+check("words set no alarm", alarms == [], alarms)
+
+mark = len(sent)
+push(555, "/wakeup 20000")
+snap = wait_for(lambda s: any("more than a week" in t for t in texts(s[mark:])), timeout=20)
+check("an absurd distance is refused", alarms == [], alarms)
+
+mark = len(sent)
+push(555, "/wakeup off")
+snap = wait_for(lambda s: any("alarm is gone" in t for t in texts(s[mark:])), timeout=20)
+check("/wakeup off clears it", cancelled_alarms == [1], cancelled_alarms)
+
+# An alarm Windows refuses must not be reported as set.
+bot.sysmon.schedule_wake_at = lambda m: (False, "Could not set the alarm:\naccess denied")
+mark = len(sent)
+push(555, "/wakeup 30")
+snap = wait_for(lambda s: any("Could not set" in t for t in texts(s[mark:])), timeout=20)
+check("a refused alarm is not claimed as set",
+      not any("Alarm set" in t for t in texts(snap[mark:])), texts(snap[mark:]))
 
 # --- quiet hours -------------------------------------------------------------
 

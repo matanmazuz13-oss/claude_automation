@@ -1356,3 +1356,55 @@ def wake_sources() -> str:
         parts.append("Hardware allowed to wake it:\n" + devices + note)
 
     return "\n\n".join(parts)
+
+
+# --------------------------------------------------------------------------
+# A one-off alarm
+# --------------------------------------------------------------------------
+
+WAKE_ONCE_TASK = "ClaudeBotWakeAt"
+
+
+def schedule_wake_at(minutes_from_now: int) -> tuple[bool, str]:
+    """Have Windows wake this machine once, that many minutes from now.
+
+    A scheduled task rather than a timer this process holds: the point is to
+    survive whatever happens between now and then, a restart included.
+    """
+    if not IS_WINDOWS:
+        return False, "A one-off wake alarm is only wired up for Windows here."
+    if minutes_from_now < 1:
+        return False, "Pick a time that has not passed yet."
+
+    script = (
+        f"$when = (Get-Date).AddMinutes({int(minutes_from_now)}); "
+        "$action = New-ScheduledTaskAction -Execute 'cmd.exe' -Argument '/c exit'; "
+        "$trigger = New-ScheduledTaskTrigger -Once -At $when; "
+        "$settings = New-ScheduledTaskSettingsSet -WakeToRun -AllowStartIfOnBatteries "
+        "-DontStopIfGoingOnBatteries -StartWhenAvailable "
+        "-ExecutionTimeLimit (New-TimeSpan -Minutes 1); "
+        f"Register-ScheduledTask -TaskName {ps_quote(WAKE_ONCE_TASK)} -Action $action "
+        "-Trigger $trigger -Settings $settings -Force | Out-Null; "
+        "$when.ToString('HH:mm')"
+    )
+    code, out, err = _powershell(script, timeout=60)
+    when = out.strip().splitlines()[-1] if out.strip() else ""
+    if code != 0 or not re.fullmatch(r"\d{2}:\d{2}", when):
+        return False, f"Could not set the alarm:\n{(err or out).strip()[:300]}"
+
+    note = "" if wake_timers_allowed() is not False else "\n\n" + WAKE_TIMERS_FIX
+    return True, f"Alarm set. The machine will wake itself at {when}." + note
+
+
+def cancel_wake_at() -> tuple[bool, str]:
+    """Take the one-off alarm away again."""
+    if not IS_WINDOWS:
+        return False, "A one-off wake alarm is only wired up for Windows here."
+    code, out, err = _powershell(
+        f"Unregister-ScheduledTask -TaskName {ps_quote(WAKE_ONCE_TASK)} "
+        "-Confirm:$false -ErrorAction SilentlyContinue; 'OK'",
+        timeout=60,
+    )
+    if code != 0 or "OK" not in out:
+        return False, f"Could not clear the alarm:\n{(err or out).strip()[:300]}"
+    return True, "The one-off alarm is gone."
