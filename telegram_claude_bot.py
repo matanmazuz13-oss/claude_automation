@@ -769,6 +769,7 @@ Controlling the machine:
 /schedule 60 - the same, kept by Windows: survives restarts and crashes
 /wakers - what is allowed to wake this machine, and what woke it last
 /quiet 23:00 07:00 - no wake notices and no holding it up at night
+/ready - one tap: be up and usable, and say so the moment you are
 /wakeup 14:30 - wake the machine at a time you pick (or /wakeup 45 for minutes)
 /shots on|off - a picture of the screen after every task (on by default)
 /clip - read the clipboard;  /clip <text> - set it
@@ -864,6 +865,7 @@ KNOWN_COMMANDS = (
     "version", "ver", "schedule", "menu", "update", "restart",
     "wakers", "waketimers", "quiet", "wakeup", "alarm",
     "find", "recent", "latest", "zip", "screens", "monitors",
+    "ready", "usenow",
 )
 
 
@@ -958,6 +960,8 @@ def handle_command(chat_id: str, text: str) -> bool:
         do_quiet(chat_id, arg)
     elif cmd in ("wakeup", "alarm"):
         spawn(lambda: do_wakeup(chat_id, arg))
+    elif cmd in ("ready", "usenow"):
+        spawn(lambda: do_ready(chat_id))
     elif cmd in ("wakers", "waketimers"):
         spawn(lambda: send_long(chat_id, sysmon.wake_sources(), "wake sources"))
     elif cmd == "shots":
@@ -1599,7 +1603,12 @@ WAKE_BUTTON_CHOICES = (5, 15, 30, 60, 120)
 def wake_buttons() -> list[list[tuple[str, str]]]:
     labels = [(f"{m} min" if m < 60 else f"{m // 60}h", f"wake:{m}")
               for m in WAKE_BUTTON_CHOICES]
-    return [labels[:3], labels[3:], [("Cancel the alarm", "wake:off")]]
+    return [
+        [("Use it now", "ready:now")],
+        labels[:3],
+        labels[3:],
+        [("Cancel the alarm", "wake:off")],
+    ]
 
 
 def handle_button(press: dict) -> None:
@@ -1628,6 +1637,11 @@ def handle_button(press: dict) -> None:
 
     # Only our own buttons, and only the values we put on them: a callback can
     # carry any text at all, so nothing here is taken on trust.
+    if data == "ready:now":
+        answered("Waking it for you")
+        spawn(lambda: do_ready(chat_id))
+        return
+
     if data == "wake:off":
         answered("Clearing the alarm")
         spawn(lambda: do_wakeup(chat_id, "off"))
@@ -2027,6 +2041,27 @@ def minutes_until(text: str) -> int | None:
     if text.isdigit():
         return int(text)
     return None
+
+
+def do_ready(chat_id: str) -> None:
+    """One tap that means: be usable, and tell me when you are.
+
+    Tapped while the machine is up, this answers at once. Tapped while it is
+    asleep, the message waits in Telegram and is read at the next wake - so
+    the same handler covers both, and the reply lands exactly when the machine
+    is ready to be used rather than when the tap was made.
+    """
+    cancel_wake_grace()
+    start_wake_grace()
+    minutes = WAKE_GRACE_SECONDS // 60
+    send_message(
+        chat_id,
+        f"Up and yours for the next {minutes} minutes.\n"
+        "Send whatever you need - it runs straight away, no waiting for the next "
+        "check.\n\n"
+        "/awake on to keep it up for the rest of the day, /sleep now to send it "
+        "back down early.",
+    )
 
 
 def do_wakeup(chat_id: str, arg: str) -> None:

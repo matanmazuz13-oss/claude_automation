@@ -28,6 +28,7 @@ CATALOGUE: tuple[tuple[str, str], ...] = (
     ("cycle", "Sleep, waking now and then to check for messages"),
     ("schedule", "Have Windows wake this machine on a schedule"),
     ("wakers", "What can wake this machine, and what woke it last"),
+    ("ready", "Be up and usable now, and say so"),
     ("wakeup", "Wake the machine at a time you pick"),
     ("quiet", "Hours to keep quiet and not hold the machine awake"),
     ("shots", "Screenshot after every task, on or off"),
@@ -62,7 +63,7 @@ DESCRIPTIONS: dict[str, str] = dict(CATALOGUE)
 # nobody reads. This is what a new chat gets before it picks its own.
 DEFAULT_MENU: tuple[str, ...] = (
     "screenshot", "sys", "open", "apps", "cycle", "schedule", "shots",
-    "awake", "sleep", "wakeup", "wakers", "quiet", "watch", "get", "status",
+    "awake", "sleep", "ready", "wakeup", "wakers", "quiet", "watch", "get", "status",
     "find", "recent", "zip", "stop", "new",
     "menu", "update", "help",
 )

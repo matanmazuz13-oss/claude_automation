@@ -432,6 +432,7 @@ check("/help lists /schedule", "/schedule" in help_text)
 check("/help lists /wakers", "/wakers" in help_text)
 check("/help lists /quiet", "/quiet" in help_text)
 check("/help lists /wakeup", "/wakeup" in help_text)
+check("/help lists /ready", "/ready" in help_text)
 check("/help lists /find", "/find" in help_text)
 check("/help fits in one message", 0 < len(help_text) < 4000, len(help_text))
 
@@ -921,6 +922,54 @@ bot.sysmon.wake_schedule_minutes = schedule_lookup_before
 bot.scheduled_wake_minutes = None
 bot.stop_cycle()
 
+# --- one tap to be usable ----------------------------------------------------
+
+# No button can wake a sleeping machine - a tap is a message, and a sleeping
+# machine reads none. What it can do is take effect the moment the machine is
+# up, and say so then rather than when the tap was made.
+bot.cancel_wake_grace()
+
+mark = len(sent)
+push(555, "/ready")
+snap = wait_for(lambda s: any("yours for the next" in t for t in texts(s[mark:])), timeout=20)
+check("/ready holds the machine awake", bot._grace_until is not None)
+check("and says for how long",
+      any("40 minutes" in t for t in texts(snap[mark:])), texts(snap[mark:]))
+check("and that there is no waiting from here",
+      any("no waiting" in t for t in texts(snap[mark:])), texts(snap[mark:]))
+check("and how to keep it up longer",
+      any("/awake on" in t for t in texts(snap[mark:])), texts(snap[mark:]))
+
+# Tapping it twice does not stack two countdowns.
+first = bot._grace_until
+mark = len(sent)
+push(555, "/ready")
+wait_for(lambda s: any("yours for the next" in t for t in texts(s[mark:])), timeout=20)
+check("a second tap restarts the hold rather than stacking",
+      bot._grace_until is not None and bot._grace_until >= first, (first, bot._grace_until))
+bot.cancel_wake_grace()
+
+# The same thing from the button.
+mark = len(sent)
+push(555, "/wakeup")
+snap = wait_for(lambda s: any(p.get("reply_markup") for m, p in s[mark:]
+                             if m == "sendMessage"), timeout=20)
+offer = next(p for m, p in snap[mark:] if m == "sendMessage" and p.get("reply_markup"))
+rows = offer["reply_markup"]["inline_keyboard"]
+check("the first button is the one that needs no thinking about",
+      rows[0][0]["callback_data"] == "ready:now", rows[0])
+check("and it is labelled for what it does",
+      rows[0][0]["text"] == "Use it now", rows[0])
+
+bot.cancel_wake_grace()
+mark = len(sent)
+push_button(555, "ready:now")
+snap = wait_for(lambda s: any("yours for the next" in t for t in texts(s[mark:])), timeout=20)
+check("the button does what the command does", bot._grace_until is not None)
+answers = [p for m, p in snap[mark:] if m == "answerCallbackQuery"]
+check("and the press is answered", answers, answers)
+bot.cancel_wake_grace()
+
 # --- buttons -----------------------------------------------------------------
 
 # Typing /wakeup 5 and tapping a button do the same thing, but only one of them
@@ -942,7 +991,7 @@ check("/wakeup offers buttons", len(labels) >= 4, labels)
 check("with a five minute one", "5 min" in labels, labels)
 check("and a way to call it off", "wake:off" in data, data)
 check("every button carries one of our own values",
-      all(d == "wake:off" or d.split(":")[1].isdigit() for d in data), data)
+      all(d in ("wake:off", "ready:now") or d.split(":")[1].isdigit() for d in data), data)
 check("no alarm is set just by offering", alarms == [], alarms)
 
 alarms.clear()
