@@ -166,11 +166,23 @@ def api_call(method: str, payload: dict, timeout: int = 60) -> dict | list | Non
     return body.get("result")
 
 
-def send_message(chat_id: str, text: str, reply_to: int | None = None) -> dict | None:
+def send_message(
+    chat_id: str,
+    text: str,
+    reply_to: int | None = None,
+    buttons: list[list[tuple[str, str]]] | None = None,
+) -> dict | None:
     payload = {"chat_id": chat_id, "text": text, "disable_web_page_preview": True}
     if reply_to is not None:
         payload["reply_to_message_id"] = reply_to
         payload["allow_sending_without_reply"] = True
+    if buttons:
+        payload["reply_markup"] = {
+            "inline_keyboard": [
+                [{"text": label, "callback_data": data} for label, data in row]
+                for row in buttons
+            ]
+        }
     result = api_call("sendMessage", payload)
     return result if isinstance(result, dict) else None
 
@@ -1561,6 +1573,64 @@ def do_update(chat_id: str) -> None:
     restart_now()
 
 
+# --------------------------------------------------------------------------
+# Buttons
+# --------------------------------------------------------------------------
+
+# Typing /wakeup 5 and tapping a button do the same thing, but only one of
+# them feels like a remote control - and that is the whole point of a phone.
+
+WAKE_BUTTON_CHOICES = (5, 15, 30, 60, 120)
+
+
+def wake_buttons() -> list[list[tuple[str, str]]]:
+    labels = [(f"{m} min" if m < 60 else f"{m // 60}h", f"wake:{m}")
+              for m in WAKE_BUTTON_CHOICES]
+    return [labels[:3], labels[3:], [("Cancel the alarm", "wake:off")]]
+
+
+def handle_button(press: dict) -> None:
+    """A tap on one of our own buttons.
+
+    Telegram leaves the button spinning until the press is answered, so that
+    happens first, whatever the tap turns out to ask for.
+    """
+    press_id = press.get("id")
+    message = press.get("message") or {}
+    chat_id = str((message.get("chat") or {}).get("id", ""))
+    data = str(press.get("data") or "")
+
+    def answered(note: str = "") -> None:
+        if press_id:
+            api_call(
+                "answerCallbackQuery",
+                {"callback_query_id": press_id, "text": note[:200]},
+                timeout=15,
+            )
+
+    if chat_id not in ALLOWED_CHAT_IDS:
+        log.warning("ignoring a button press from unauthorized chat %s", chat_id)
+        answered("This bot is private.")
+        return
+
+    # Only our own buttons, and only the values we put on them: a callback can
+    # carry any text at all, so nothing here is taken on trust.
+    if data == "wake:off":
+        answered("Clearing the alarm")
+        spawn(lambda: do_wakeup(chat_id, "off"))
+        return
+
+    if data.startswith("wake:"):
+        minutes = data.split(":", 1)[1]
+        if minutes.isdigit() and int(minutes) in WAKE_BUTTON_CHOICES:
+            answered(f"Waking in {minutes} minutes")
+            spawn(lambda: do_wakeup(chat_id, minutes))
+            return
+
+    answered("I do not know that button.")
+    log.warning("unknown button data: %r", data[:80])
+
+
 def handle_message(message: dict) -> None:
     chat = message.get("chat") or {}
     chat_id = str(chat.get("id", ""))
@@ -1949,7 +2019,11 @@ def do_wakeup(chat_id: str, arg: str) -> None:
     choice = arg.strip().lower()
 
     if not choice:
-        send_message(chat_id, WAKEUP_USAGE)
+        send_message(
+            chat_id,
+            "When should the machine wake up?\n\n" + WAKEUP_USAGE,
+            buttons=wake_buttons(),
+        )
         return
 
     if choice in ("off", "cancel", "stop"):
@@ -2467,7 +2541,10 @@ def main() -> None:
     offset = None
     backoff = 1
     while True:
-        params: dict = {"timeout": POLL_TIMEOUT, "allowed_updates": ["message"]}
+        params: dict = {
+            "timeout": POLL_TIMEOUT,
+            "allowed_updates": ["message", "callback_query"],
+        }
         if offset is not None:
             params["offset"] = offset
         updates = api_call("getUpdates", params, timeout=POLL_TIMEOUT + 15)
@@ -2484,6 +2561,12 @@ def main() -> None:
                     handle_message(message)
                 except Exception:
                     log.exception("failed to handle message")
+            press = update.get("callback_query")
+            if press:
+                try:
+                    handle_button(press)
+                except Exception:
+                    log.exception("failed to handle a button press")
 
 
 if __name__ == "__main__":

@@ -232,6 +232,21 @@ def push(chat_id: int, text: str) -> None:
         )
 
 
+def push_button(chat_id: int, data: str) -> None:
+    uid[0] += 1
+    with lock:
+        pending.append(
+            {
+                "update_id": uid[0],
+                "callback_query": {
+                    "id": f"cb{uid[0]}",
+                    "data": data,
+                    "message": {"message_id": uid[0], "chat": {"id": chat_id}},
+                },
+            }
+        )
+
+
 def push_file(chat_id: int, attachment: dict, caption: str = "") -> None:
     uid[0] += 1
     message = {"message_id": uid[0], "chat": {"id": chat_id}}
@@ -668,6 +683,76 @@ push(555, "/wakeup 30")
 snap = wait_for(lambda s: any("Could not set" in t for t in texts(s[mark:])), timeout=20)
 check("a refused alarm is not claimed as set",
       not any("Alarm set" in t for t in texts(snap[mark:])), texts(snap[mark:]))
+
+# --- buttons -----------------------------------------------------------------
+
+# Typing /wakeup 5 and tapping a button do the same thing, but only one of them
+# feels like a remote control, and that is what a phone is for.
+alarms.clear()
+bot.sysmon.schedule_wake_at = lambda m: (
+    alarms.append(m), (True, "Alarm set. The machine will wake itself at 14:30.")
+)[1]
+
+mark = len(sent)
+push(555, "/wakeup")
+snap = wait_for(lambda s: any(p.get("reply_markup") for m, p in s[mark:]
+                             if m == "sendMessage"), timeout=20)
+offer = next(p for m, p in snap[mark:] if m == "sendMessage" and p.get("reply_markup"))
+rows = offer["reply_markup"]["inline_keyboard"]
+labels = [b["text"] for row in rows for b in row]
+data = [b["callback_data"] for row in rows for b in row]
+check("/wakeup offers buttons", len(labels) >= 4, labels)
+check("with a five minute one", "5 min" in labels, labels)
+check("and a way to call it off", "wake:off" in data, data)
+check("every button carries one of our own values",
+      all(d == "wake:off" or d.split(":")[1].isdigit() for d in data), data)
+check("no alarm is set just by offering", alarms == [], alarms)
+
+alarms.clear()
+mark = len(sent)
+push_button(555, "wake:5")
+snap = wait_for(lambda s: alarms != [], timeout=20)
+check("tapping five minutes sets it for five", alarms == [5], alarms)
+answers = [p for m, p in snap[mark:] if m == "answerCallbackQuery"]
+check("the press is answered, so the button stops spinning", answers, answers)
+check("and the answer says what happened",
+      any("5" in str(a.get("text", "")) for a in answers), answers)
+
+alarms.clear()
+cancelled_alarms.clear()
+push_button(555, "wake:off")
+wait_for(lambda s: cancelled_alarms != [], timeout=20)
+check("the cancel button clears the alarm", cancelled_alarms == [1], cancelled_alarms)
+
+# A callback can carry any text at all, so nothing in it is taken on trust.
+# Seven minutes is a perfectly good thing to type, and no button offers it -
+# so a press claiming to be one did not come from a button of ours.
+alarms.clear()
+mark = len(sent)
+push_button(555, "wake:7")
+snap = wait_for(lambda s: any(m == "answerCallbackQuery" for m, _ in s[mark:]), timeout=20)
+check("a value we never put on a button is refused", alarms == [], alarms)
+check("even though typing it would have been fine", bot.minutes_until("7") == 7)
+
+alarms.clear()
+mark = len(sent)
+push_button(555, "wake:99999")
+snap = wait_for(lambda s: any(m == "answerCallbackQuery" for m, _ in s[mark:]), timeout=20)
+check("an absurd value is refused too", alarms == [], alarms)
+
+alarms.clear()
+mark = len(sent)
+push_button(555, "rm -rf /")
+snap = wait_for(lambda s: any(m == "answerCallbackQuery" for m, _ in s[mark:]), timeout=20)
+check("button data is never treated as a command", alarms == [], alarms)
+check("and it is still answered rather than left spinning",
+      any(m == "answerCallbackQuery" for m, _ in snap[mark:]))
+
+alarms.clear()
+mark = len(sent)
+push_button(999, "wake:5")
+snap = wait_for(lambda s: any(m == "answerCallbackQuery" for m, _ in s[mark:]), timeout=20)
+check("a press from a chat that is not allowed sets nothing", alarms == [], alarms)
 
 # --- quiet hours -------------------------------------------------------------
 
