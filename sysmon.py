@@ -1189,20 +1189,46 @@ def pid_alive(pid: int) -> bool:
 WAKE_TASK_NAME = "ClaudeBotWakeCheck"
 
 
-def install_wake_schedule(minutes: int) -> tuple[bool, str]:
-    """Have Windows wake this machine every `minutes`, indefinitely."""
+def install_wake_schedule(
+    minutes: int,
+    start_minutes: int | None = None,
+    window_minutes: int | None = None,
+) -> tuple[bool, str]:
+    """Have Windows wake this machine every `minutes`.
+
+    With a start and a window it repeats daily inside those hours only, which
+    is how the machine is left alone at night. Without them it repeats around
+    the clock.
+    """
     if not IS_WINDOWS:
         return False, "A standing wake schedule is only wired up for Windows here."
     if minutes < 1:
         return False, "A wake schedule needs a positive number of minutes."
 
+    windowed = start_minutes is not None and window_minutes is not None
+    if windowed and window_minutes < minutes:
+        return False, (
+            f"The waking hours are only {window_minutes} minutes long, which is "
+            f"shorter than the {minutes} minute interval. Widen one or the other."
+        )
+
+    if windowed:
+        when = (
+            f"-Daily -At ([datetime]::Today.AddMinutes({int(start_minutes)})) "
+            f"-RepetitionDuration (New-TimeSpan -Minutes {int(window_minutes)}) "
+        )
+    else:
+        when = (
+            "-Once -At (Get-Date).AddMinutes(1) "
+            "-RepetitionDuration (New-TimeSpan -Days 3650) "
+        )
+
     # The task does nothing on purpose. Waking the machine is the whole job;
     # the bot is already running and notices the wake by itself.
     script = (
         "$action = New-ScheduledTaskAction -Execute 'cmd.exe' -Argument '/c exit'; "
-        "$trigger = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) "
-        f"-RepetitionInterval (New-TimeSpan -Minutes {int(minutes)}) "
-        "-RepetitionDuration (New-TimeSpan -Days 3650); "
+        "$trigger = New-ScheduledTaskTrigger " + when
+        + f"-RepetitionInterval (New-TimeSpan -Minutes {int(minutes)}); "
         "$settings = New-ScheduledTaskSettingsSet -WakeToRun -AllowStartIfOnBatteries "
         "-DontStopIfGoingOnBatteries -StartWhenAvailable "
         "-ExecutionTimeLimit (New-TimeSpan -Minutes 1); "
@@ -1214,9 +1240,15 @@ def install_wake_schedule(minutes: int) -> tuple[bool, str]:
         detail = (err or out).strip()[:300]
         return False, f"Could not create the wake schedule:\n{detail}"
 
+    if windowed:
+        first = f"{start_minutes // 60:02d}:{start_minutes % 60:02d}"
+        last = (start_minutes + window_minutes) % (24 * 60)
+        hours = f"between {first} and {last // 60:02d}:{last % 60:02d}"
+    else:
+        hours = "around the clock"
     note = "" if wake_timers_allowed() is not False else "\n\n" + WAKE_TIMERS_FIX
     return True, (
-        f"Windows will now wake this machine every {minutes} minutes, on its own.\n"
+        f"Windows will now wake this machine every {minutes} minutes, {hours}.\n"
         "It survives a restart, a crash, and a sleep nobody armed." + note
     )
 

@@ -1774,6 +1774,19 @@ def adopt_schedule() -> int | None:
     return minutes
 
 
+def waking_hours() -> tuple[int | None, int | None]:
+    """When the machine may be woken: the hours the quiet window leaves over.
+
+    Returned as the start and the length in minutes, which is the shape a
+    daily scheduled task wants. Both None when there are no quiet hours.
+    """
+    window = quiet_hours()
+    if window is None:
+        return None, None
+    quiet_start, quiet_end = window
+    return quiet_end, (quiet_start - quiet_end) % (24 * 60)
+
+
 def do_schedule(chat_id: str, arg: str) -> None:
     global scheduled_wake_minutes
     choice = arg.strip().lower()
@@ -1809,7 +1822,7 @@ def do_schedule(chat_id: str, arg: str) -> None:
         )
         return
 
-    okay, message = sysmon.install_wake_schedule(minutes)
+    okay, message = sysmon.install_wake_schedule(minutes, *waking_hours())
     if not okay:
         send_message(chat_id, message)
         return
@@ -1967,6 +1980,17 @@ QUIET_USAGE = (
 )
 
 
+def reschedule_for_quiet() -> str:
+    """Move the standing wake schedule to match the quiet hours just set."""
+    minutes = sysmon.wake_schedule_minutes()
+    if minutes is None:
+        return "There is no wake schedule to move. /schedule 60 sets one up."
+    okay, message = sysmon.install_wake_schedule(minutes, *waking_hours())
+    if not okay:
+        return "The wake schedule could not be moved:\n" + message
+    return message
+
+
 def do_quiet(chat_id: str, arg: str) -> None:
     words = arg.replace("-", " ").replace("to", " ").split()
 
@@ -1984,7 +2008,7 @@ def do_quiet(chat_id: str, arg: str) -> None:
 
     if words[0].lower() in ("off", "stop", "none"):
         state.update(MACHINE_KEY, quiet=None)
-        send_message(chat_id, "Quiet hours off.")
+        send_message(chat_id, "Quiet hours off.\n\n" + reschedule_for_quiet())
         return
 
     if len(words) != 2:
@@ -1997,12 +2021,12 @@ def do_quiet(chat_id: str, arg: str) -> None:
         return
 
     state.update(MACHINE_KEY, quiet=[start, end])
-    send_message(
-        chat_id,
+    reply = (
         f"Quiet between {clock(start)} and {clock(end)}.\n"
         "A wake in that window passes without a word, and I will not hold the "
-        "machine up for it.\nSend me anything at any hour and it still runs.",
+        "machine up for it.\nSend me anything at any hour and it still runs."
     )
+    send_message(chat_id, reply + "\n\n" + reschedule_for_quiet())
 
 
 def watch_tick(gap: float) -> None:

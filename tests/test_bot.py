@@ -615,7 +615,9 @@ check("the lock is kept when we do not restart", bot.read_lock() == os.getpid())
 bot.code_compiles = lambda: (True, "")
 mark = len(sent)
 push(555, "/restart")
-snap = wait_for(lambda s: any("Restarting" in t for t in texts(s[mark:])), timeout=20)
+# The message goes out before the exec, on purpose - once the process is
+# replaced nothing else can be sent - so the reply arriving is not the end.
+wait_for(lambda s: execs and any("Restarting" in t for t in texts(s[mark:])), timeout=20)
 check("a good restart execs", len(execs) == 1, execs)
 check("into the bot file", str(bot.BOT_FILE) in execs[0], execs[0])
 check("with the running interpreter", execs[0][0] == sys.executable, execs[0])
@@ -652,10 +654,11 @@ check("and says you can still reach it",
 bot.code_compiles = lambda: (True, "")
 mark = len(sent)
 push(555, "/update")
-snap = wait_for(lambda s: any("Restarting" in t for t in texts(s[mark:])), timeout=20)
+snap = wait_for(lambda s: execs and any("Restarting" in t for t in texts(s[mark:])), timeout=20)
 check("a good update restarts", len(execs) == 1, execs)
 check("it names the commit it landed on",
       any("Pulled:" in t for t in texts(snap[mark:])), texts(snap[mark:]))
+
 
 # The real compile check must pass against the code in this repo.
 bot.code_compiles = real_compiles
@@ -1334,7 +1337,7 @@ check("the usage shows the interval you would repeat",
 installed: list[int] = []
 removed: list[int] = []
 standing: list[int | None] = [None]
-bot.sysmon.install_wake_schedule = lambda m: (
+bot.sysmon.install_wake_schedule = lambda m, start=None, window=None: (
     installed.append(m), standing.__setitem__(0, m),
     (True, f"Windows will now wake this machine every {m} minutes, on its own.")
 )[2]
@@ -1410,6 +1413,71 @@ check("and claims no standing alarm", bot.scheduled_wake_minutes is None)
 
 standing[0] = None
 bot.sysmon.wake_schedule_minutes = lambda: None
+bot.adopt_schedule()
+bot.stop_cycle()
+
+# --- the schedule keeps the quiet hours too ----------------------------------
+
+# A quiet window that only silences the notice is half a fix: the machine is
+# still getting up at three in the morning for nothing.
+bot.state.update(bot.MACHINE_KEY, quiet=None)
+check("with no quiet hours the schedule runs round the clock",
+      bot.waking_hours() == (None, None), bot.waking_hours())
+
+bot.state.update(bot.MACHINE_KEY, quiet=[23 * 60, 7 * 60])
+check("quiet 23:00-07:00 leaves sixteen waking hours",
+      bot.waking_hours() == (7 * 60, 16 * 60), bot.waking_hours())
+bot.state.update(bot.MACHINE_KEY, quiet=[0, 6 * 60])
+check("a window inside one day is measured the same way",
+      bot.waking_hours() == (6 * 60, 18 * 60), bot.waking_hours())
+
+bot.state.update(bot.MACHINE_KEY, quiet=[23 * 60, 7 * 60])
+bot.sysmon.wake_schedule_minutes = lambda: standing[0]
+installed_args: list[tuple] = []
+bot.sysmon.install_wake_schedule = lambda m, start=None, window=None: (
+    installed_args.append((m, start, window)), standing.__setitem__(0, m),
+    (True, f"Windows will now wake this machine every {m} minutes.")
+)[2]
+
+mark = len(sent)
+push(555, "/schedule 60")
+snap = wait_for(lambda s: any("wake this machine every 60" in t for t in texts(s[mark:])),
+                timeout=20)
+check("the schedule is installed inside the waking hours",
+      installed_args == [(60, 7 * 60, 16 * 60)], installed_args)
+
+# Changing the quiet hours has to move the schedule, or the setting silently
+# fails to reach the one thing that wakes the machine on purpose.
+installed_args.clear()
+mark = len(sent)
+push(555, "/quiet 22:00 08:00")
+snap = wait_for(lambda s: any("Quiet between 22:00" in t for t in texts(s[mark:])), timeout=20)
+check("changing the quiet hours moves the schedule",
+      installed_args == [(60, 8 * 60, 14 * 60)], installed_args)
+check("and says so in the same breath",
+      any("wake this machine every 60" in t for t in texts(snap[mark:])), texts(snap[mark:]))
+
+installed_args.clear()
+mark = len(sent)
+push(555, "/quiet off")
+snap = wait_for(lambda s: any("Quiet hours off" in t for t in texts(s[mark:])), timeout=20)
+check("dropping the quiet hours puts it back round the clock",
+      installed_args == [(60, None, None)], installed_args)
+
+# With nothing scheduled there is nothing to move, and that is not an error.
+standing[0] = None
+installed_args.clear()
+mark = len(sent)
+push(555, "/quiet 23:00 07:00")
+snap = wait_for(lambda s: any("no wake schedule to move" in t for t in texts(s[mark:])),
+                timeout=20)
+check("no schedule means nothing to move", installed_args == [], installed_args)
+
+bot.state.update(bot.MACHINE_KEY, quiet=None)
+standing[0] = None
+bot.sysmon.wake_schedule_minutes = lambda: None
+# Leave the bot believing nothing is scheduled, or every later cycle check
+# quietly skips arming its own alarm because it thinks Windows holds one.
 bot.adopt_schedule()
 bot.stop_cycle()
 

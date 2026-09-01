@@ -526,6 +526,25 @@ check("and the task does nothing itself", "/c exit" in script, script)
 check("it replaces an existing task instead of failing", "-Force" in script, script)
 check("the reply says it outlives a restart", "survives a restart" in message, message)
 
+
+# The same schedule, but only during waking hours.
+scripts.clear()
+sysmon.wake_timers_allowed = lambda: True
+sysmon._powershell = lambda script, timeout=30: (scripts.append(script), (0, "OK", ""))[1]
+okay, message = sysmon.install_wake_schedule(60, 7 * 60, 16 * 60)
+script = scripts[-1]
+check("a windowed schedule repeats daily", "-Daily" in script, script)
+check("starting at the hour given", "AddMinutes(420)" in script, script)
+check("and running only as long as the window",
+      "New-TimeSpan -Minutes 960" in script, script)
+check("the reply names the hours", "between 07:00 and 23:00" in message, message)
+check("a schedule with no window still runs round the clock",
+      "around the clock" in sysmon.install_wake_schedule(60)[1])
+
+okay, message = sysmon.install_wake_schedule(90, 7 * 60, 60)
+check("a window shorter than the interval is refused", not okay, message)
+check("and explains which is which", "shorter than the 90 minute" in message, message)
+
 sysmon._powershell = lambda script, timeout=30: (1, "", "Access is denied.")
 okay, message = sysmon.install_wake_schedule(90)
 check("a refused install is reported", not okay and "Could not create" in message, message)
