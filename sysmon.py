@@ -1271,6 +1271,21 @@ def wake_sources() -> str:
     last = out.strip() if code == 0 and out.strip() else ""
     parts.append("What woke it last:\n" + (last or "Windows did not record it."))
 
+    # powercfg only knows the most recent wake. Windows keeps a longer record
+    # in the event log, which is the only way to answer "why did it wake at
+    # three in the morning" once the morning has come.
+    code, out, _ = _powershell(
+        "Get-WinEvent -FilterHashtable @{LogName='System';"
+        "ProviderName='Microsoft-Windows-Power-Troubleshooter'} -MaxEvents 5 "
+        "-ErrorAction SilentlyContinue | ForEach-Object { "
+        "$s = ($_.Message -split \"`n\" | Select-String 'Wake Source') -join ' '; "
+        "$_.TimeCreated.ToString('MM-dd HH:mm') + '  ' + $s.Trim() }",
+        timeout=60,
+    )
+    history = out.strip() if code == 0 else ""
+    if history:
+        parts.append("Recent wakes Windows recorded:\n" + history)
+
     code, out, _ = _run(["powercfg", "/waketimers"], timeout=20)
     timers = out.strip() if code == 0 else ""
     if not timers or "no active wake timers" in timers.lower():

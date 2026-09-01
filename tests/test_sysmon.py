@@ -609,8 +609,33 @@ check("it asks powercfg three ways",
 # before it fires - so a machine that wakes daily can report none right now.
 # The durable answer is which tasks are allowed to wake it at all.
 real_ps_w = sysmon._powershell
-sysmon._powershell = lambda script, timeout=30: (0, "\\WakeAtEight\n\\Microsoft\\Windows\\UpdateOrchestrator\\Reboot", "")
+
+# powercfg only knows the last wake, so the event log is the only way to
+# answer the question the morning after.
+ps_scripts: list[str] = []
+
+
+def _fake_ps(script, timeout=30):
+    ps_scripts.append(script)
+    if "Power-Troubleshooter" in script:
+        return 0, "09-01 03:12  Wake Source: Timer - Windows Update", ""
+    return 0, "\\WakeAtEight\n\\Microsoft\\Windows\\UpdateOrchestrator\\Reboot", ""
+
+
+sysmon._powershell = _fake_ps
 report = sysmon.wake_sources()
+check("past wakes are listed with their times", "03:12" in report, report)
+check("and with what caused each one", "Timer - Windows Update" in report, report)
+check("it reads them from the event log",
+      any("Power-Troubleshooter" in s for s in ps_scripts), ps_scripts)
+
+sysmon._powershell = lambda script, timeout=30: (
+    (0, "", "") if "Power-Troubleshooter" in script
+    else (0, "\\WakeAtEight\n\\Microsoft\\Windows\\UpdateOrchestrator\\Reboot", "")
+)
+report = sysmon.wake_sources()
+check("no recorded history is simply left out",
+      "Recent wakes Windows recorded" not in report, report)
 check("tasks allowed to wake it are listed", "WakeAtEight" in report, report)
 check("including the ones Windows set up itself", "UpdateOrchestrator" in report, report)
 

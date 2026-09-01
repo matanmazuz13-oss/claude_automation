@@ -415,6 +415,7 @@ check("/help lists /shots", "/shots" in help_text)
 check("/help lists /version", "/version" in help_text)
 check("/help lists /schedule", "/schedule" in help_text)
 check("/help lists /wakers", "/wakers" in help_text)
+check("/help lists /quiet", "/quiet" in help_text)
 check("/help fits in one message", 0 < len(help_text) < 4000, len(help_text))
 
 push(555, "/sys")
@@ -512,6 +513,78 @@ check("an unusable lock path never blocks startup", survived)
 bot.LOCK_PATH = real_lock_path
 
 
+
+
+# --- quiet hours -------------------------------------------------------------
+
+# Windows wakes itself at night for its own maintenance, and answering every
+# one of those with a forty minute hold and a message is how a machine ends up
+# on all night and a phone lights up at three in the morning.
+bot.state.update(bot.MACHINE_KEY, quiet=None)
+check("no quiet hours by default", bot.quiet_hours() is None)
+check("and nothing counts as quiet", not bot.in_quiet_hours())
+
+check("a clock time parses", bot.parse_clock("23:00") == 23 * 60)
+check("a bare hour parses", bot.parse_clock("7") == 7 * 60)
+check("a dotted time parses", bot.parse_clock("07.30") == 7 * 60 + 30)
+check("an impossible hour is refused", bot.parse_clock("25:00") is None)
+check("an impossible minute is refused", bot.parse_clock("07:75") is None)
+check("words are not a time", bot.parse_clock("night") is None)
+
+mark = len(sent)
+push(555, "/quiet 23:00 07:00")
+snap = wait_for(lambda s: any("Quiet between" in t for t in texts(s[mark:])), timeout=20)
+check("the window is stored", bot.quiet_hours() == (23 * 60, 7 * 60), bot.quiet_hours())
+
+midnight = time.mktime(time.strptime("2026-09-01 03:00", "%Y-%m-%d %H:%M"))
+noon = time.mktime(time.strptime("2026-09-01 12:00", "%Y-%m-%d %H:%M"))
+evening = time.mktime(time.strptime("2026-09-01 23:30", "%Y-%m-%d %H:%M"))
+check("three in the morning is quiet", bot.in_quiet_hours(midnight))
+check("half eleven at night is quiet", bot.in_quiet_hours(evening))
+check("midday is not", not bot.in_quiet_hours(noon))
+
+# A wake inside the window passes without a word, and without a hold.
+bot.stop_cycle()
+bot.cancel_wake_grace()
+real_quiet_check = bot.in_quiet_hours
+bot.in_quiet_hours = lambda now=None: True
+mark = len(sent)
+bot.watch_tick(gap=bot.WAKE_GAP + 600)
+check("a night wake says nothing", texts(sent[mark:]) == [], texts(sent[mark:]))
+check("and is not held awake", bot._grace_until is None, bot._grace_until)
+
+# The same wake by day is announced as before.
+bot.in_quiet_hours = lambda now=None: False
+mark = len(sent)
+bot.watch_tick(gap=bot.WAKE_GAP + 600)
+check("a daytime wake is still announced",
+      any("just woke up" in t for t in texts(sent[mark:])), texts(sent[mark:]))
+check("and still held awake", bot._grace_until is not None)
+bot.cancel_wake_grace()
+bot.in_quiet_hours = real_quiet_check
+
+mark = len(sent)
+push(555, "/quiet")
+snap = wait_for(lambda s: any("Quiet between 23:00 and 07:00" in t for t in texts(s[mark:])),
+                timeout=20)
+check("/quiet reports the window", bot.quiet_hours() == (23 * 60, 7 * 60))
+
+mark = len(sent)
+push(555, "/quiet 25:00 07:00")
+snap = wait_for(lambda s: any("Usage:" in t for t in texts(s[mark:])), timeout=20)
+check("an impossible window changes nothing", bot.quiet_hours() == (23 * 60, 7 * 60))
+
+mark = len(sent)
+push(555, "/quiet off")
+snap = wait_for(lambda s: any("Quiet hours off" in t for t in texts(s[mark:])), timeout=20)
+check("/quiet off clears the window", bot.quiet_hours() is None)
+
+# Stored nonsense must never become a window.
+bot.state.update(bot.MACHINE_KEY, quiet=["late", "early"])
+check("unreadable stored hours are ignored", bot.quiet_hours() is None)
+bot.state.update(bot.MACHINE_KEY, quiet=[0, 0])
+check("a window of no length is ignored", bot.quiet_hours() is None)
+bot.state.update(bot.MACHINE_KEY, quiet=None)
 
 # --- /update and /restart: no more walking to the machine --------------------
 

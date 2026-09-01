@@ -756,6 +756,7 @@ Controlling the machine:
 /cycle 30 - sleep, waking every 30 min to check for messages (/cycle on repeats it)
 /schedule 60 - the same, kept by Windows: survives restarts and crashes
 /wakers - what is allowed to wake this machine, and what woke it last
+/quiet 23:00 07:00 - no wake notices and no holding it up at night
 /shots on|off - a picture of the screen after every task (on by default)
 /clip - read the clipboard;  /clip <text> - set it
 
@@ -844,7 +845,7 @@ KNOWN_COMMANDS = (
     "sleep", "wake", "cycle", "shots", "watch", "watches", "watching",
     "unwatch", "clip", "clipboard", "ls", "dir", "files", "get",
     "version", "ver", "schedule", "menu", "update", "restart",
-    "wakers", "waketimers",
+    "wakers", "waketimers", "quiet",
 )
 
 
@@ -933,6 +934,8 @@ def handle_command(chat_id: str, text: str) -> bool:
         spawn(lambda: do_cycle(chat_id, arg))
     elif cmd == "schedule":
         spawn(lambda: do_schedule(chat_id, arg))
+    elif cmd == "quiet":
+        do_quiet(chat_id, arg)
     elif cmd in ("wakers", "waketimers"):
         spawn(lambda: send_long(chat_id, sysmon.wake_sources(), "wake sources"))
     elif cmd == "shots":
@@ -1897,6 +1900,109 @@ def check_watches() -> None:
             state.update(chat_id, watches=watches)
 
 
+# --------------------------------------------------------------------------
+# Quiet hours
+# --------------------------------------------------------------------------
+
+# Windows wakes itself at night for its own maintenance, and the wake notice
+# answered every one of those by holding the machine up for forty minutes and
+# saying so - at three in the morning, to a phone on a bedside table.
+
+# Machine-wide settings live under a key no chat id can collide with.
+MACHINE_KEY = "_machine"
+
+
+def quiet_hours() -> tuple[int, int] | None:
+    """Start and end of the quiet window in minutes past midnight."""
+    value = state.get(MACHINE_KEY).get("quiet")
+    if not isinstance(value, list) or len(value) != 2:
+        return None
+    try:
+        start, end = int(value[0]), int(value[1])
+    except (TypeError, ValueError):
+        return None
+    if not (0 <= start < 24 * 60 and 0 <= end < 24 * 60) or start == end:
+        return None
+    return start, end
+
+
+def in_quiet_hours(now: float | None = None) -> bool:
+    window = quiet_hours()
+    if window is None:
+        return False
+    start, end = window
+    stamp = time.localtime(now if now is not None else time.time())
+    minute = stamp.tm_hour * 60 + stamp.tm_min
+    if start < end:
+        return start <= minute < end
+    # A window that runs past midnight, which is the usual case.
+    return minute >= start or minute < end
+
+
+def clock(minutes: int) -> str:
+    return f"{minutes // 60:02d}:{minutes % 60:02d}"
+
+
+def parse_clock(text: str) -> int | None:
+    match = re.fullmatch(r"(\d{1,2})[:.]?(\d{2})?", text.strip())
+    if not match:
+        return None
+    hour = int(match.group(1))
+    minute = int(match.group(2) or 0)
+    if hour > 23 or minute > 59:
+        return None
+    return hour * 60 + minute
+
+
+QUIET_USAGE = (
+    "Usage:\n"
+    "/quiet 23:00 07:00    stay quiet between those hours\n"
+    "/quiet off            no quiet hours\n\n"
+    "During quiet hours I do not announce a wake and do not hold the machine "
+    "awake for it - Windows wakes itself at night for updates, and that is "
+    "nobody's business at three in the morning.\n"
+    "Anything you send still works at any hour."
+)
+
+
+def do_quiet(chat_id: str, arg: str) -> None:
+    words = arg.replace("-", " ").replace("to", " ").split()
+
+    if not words:
+        window = quiet_hours()
+        send_message(
+            chat_id,
+            f"Quiet between {clock(window[0])} and {clock(window[1])}.\n"
+            "Send /quiet off to stop."
+            if window
+            else "No quiet hours - I answer a night-time wake like any other.\n\n"
+            + QUIET_USAGE,
+        )
+        return
+
+    if words[0].lower() in ("off", "stop", "none"):
+        state.update(MACHINE_KEY, quiet=None)
+        send_message(chat_id, "Quiet hours off.")
+        return
+
+    if len(words) != 2:
+        send_message(chat_id, QUIET_USAGE)
+        return
+
+    start, end = parse_clock(words[0]), parse_clock(words[1])
+    if start is None or end is None or start == end:
+        send_message(chat_id, QUIET_USAGE)
+        return
+
+    state.update(MACHINE_KEY, quiet=[start, end])
+    send_message(
+        chat_id,
+        f"Quiet between {clock(start)} and {clock(end)}.\n"
+        "A wake in that window passes without a word, and I will not hold the "
+        "machine up for it.\nSend me anything at any hour and it still runs.",
+    )
+
+
 def watch_tick(gap: float) -> None:
     """One round of the background loop, given how long since the last one."""
     # The clock jumping far further than we slept means the machine was
@@ -1906,6 +2012,11 @@ def watch_tick(gap: float) -> None:
         # An alarm we set ourselves. Say nothing - the whole point is that
         # most of these ticks are nobody's business.
         begin_cycle_tick()
+    elif gap > WAKE_GAP and in_quiet_hours():
+        # Windows woke itself for its own reasons. Let it settle back down
+        # rather than holding it up and saying so in the middle of the night.
+        log.info("woke during quiet hours after %s; leaving it alone",
+                 sysmon.human_duration(gap))
     elif gap > WAKE_GAP:
         start_wake_grace()
         minutes = WAKE_GRACE_SECONDS // 60

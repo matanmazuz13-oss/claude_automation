@@ -260,6 +260,7 @@ check("command menu includes shots", "shots" in names, names)
 check("command menu includes version", "version" in names, names)
 check("command menu includes schedule", "schedule" in names, names)
 check("command menu includes wakers", "wakers" in names, names)
+check("command menu includes quiet", "quiet" in names, names)
 check("command menu has no leading slashes", all(not n.startswith("/") for n in names), names)
 check("every command has a description", all(c.get("description") for c in cmd_payload["commands"]))
 
