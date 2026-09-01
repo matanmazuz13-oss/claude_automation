@@ -10,7 +10,8 @@ from __future__ import annotations
 
 # Order matters - this is the order Telegram shows them in.
 CATALOGUE: tuple[tuple[str, str], ...] = (
-    ("screenshot", "A picture of the screen right now"),
+    ("screenshot", "Every monitor in one picture"),
+    ("screens", "What monitors this machine has"),
     ("sys", "Uptime, CPU, memory, disk, battery"),
     ("ps", "The busiest processes"),
     ("open", "Open a site, file or app and focus it"),

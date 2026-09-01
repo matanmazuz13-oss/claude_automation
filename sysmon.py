@@ -111,15 +111,42 @@ def human_duration(seconds: float) -> str:
 # Screenshot
 # --------------------------------------------------------------------------
 
+# Without SetProcessDPIAware, Windows hands a scaled desktop size to a program
+# that never said it understood scaling - so on a 150% display the capture
+# comes back covering two thirds of the screen, and on two monitors it looks
+# like half of them went missing.
 WINDOWS_SHOT = r"""
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
-$area = [System.Windows.Forms.SystemInformation]::VirtualScreen
+Add-Type -TypeDefinition 'using System.Runtime.InteropServices; public class ShotDpi { [DllImport("user32.dll")] public static extern bool SetProcessDPIAware(); }'
+try { [ShotDpi]::SetProcessDPIAware() | Out-Null } catch { }
+$screens = [System.Windows.Forms.Screen]::AllScreens
+$pick = {monitor}
+if ($pick -gt 0 -and $pick -le $screens.Count) {
+    $area = $screens[$pick - 1].Bounds
+} else {
+    $area = [System.Windows.Forms.SystemInformation]::VirtualScreen
+}
 $bmp = New-Object System.Drawing.Bitmap($area.Width, $area.Height)
 $gfx = [System.Drawing.Graphics]::FromImage($bmp)
 $gfx.CopyFromScreen($area.Location, [System.Drawing.Point]::Empty, $area.Size)
 $bmp.Save('{path}', [System.Drawing.Imaging.ImageFormat]::Png)
 $gfx.Dispose(); $bmp.Dispose()
+"""
+
+WINDOWS_SCREENS = r"""
+Add-Type -AssemblyName System.Windows.Forms
+Add-Type -TypeDefinition 'using System.Runtime.InteropServices; public class ShotDpi2 { [DllImport("user32.dll")] public static extern bool SetProcessDPIAware(); }'
+try { [ShotDpi2]::SetProcessDPIAware() | Out-Null } catch { }
+$i = 0
+foreach ($s in [System.Windows.Forms.Screen]::AllScreens) {
+    $i++
+    $b = $s.Bounds
+    $main = if ($s.Primary) { ' (main)' } else { '' }
+    Write-Output ("{0}. {1}x{2} at {3},{4}{5}" -f $i, $b.Width, $b.Height, $b.X, $b.Y, $main)
+}
+$v = [System.Windows.Forms.SystemInformation]::VirtualScreen
+Write-Output ("All together: {0}x{1}" -f $v.Width, $v.Height)
 """
 
 # Tried in order; the first one installed wins.
@@ -133,12 +160,36 @@ LINUX_SHOT_TOOLS = [
 ]
 
 
-def screenshot() -> tuple[bytes | None, str]:
-    """Capture the screen. Returns (png_bytes, error_message)."""
+def png_size(data: bytes) -> tuple[int, int] | None:
+    """Width and height straight out of a PNG header, no decoding needed."""
+    if len(data) < 24 or data[:8] != b"\x89PNG\r\n\x1a\n":
+        return None
+    width = int.from_bytes(data[16:20], "big")
+    height = int.from_bytes(data[20:24], "big")
+    return (width, height) if width and height else None
+
+
+def screen_layout() -> str:
+    """The monitors this machine has, and how big the whole desktop is."""
+    if not IS_WINDOWS:
+        return "Listing monitors is only wired up for Windows here."
+    code, out, err = _powershell(WINDOWS_SCREENS, timeout=40)
+    if code != 0 or not out.strip():
+        return f"Could not read the monitor layout.\n{(err or out).strip()[:300]}"
+    return out.strip()
+
+
+def screenshot(monitor: int = 0) -> tuple[bytes | None, str]:
+    """Capture the screen. Returns (png_bytes, error_message).
+
+    Zero means every monitor in one image; one and up pick a single screen.
+    """
     tmp = Path(tempfile.gettempdir()) / f"tgclaude-shot-{os.getpid()}-{int(time.time())}.png"
     try:
         if IS_WINDOWS:
-            code, _, err = _powershell(WINDOWS_SHOT.replace("{path}", str(tmp)), timeout=40)
+            script = WINDOWS_SHOT.replace("{path}", str(tmp))
+            script = script.replace("{monitor}", str(int(monitor)))
+            code, _, err = _powershell(script, timeout=40)
             if code != 0 and not tmp.exists():
                 return None, (
                     "Screenshot failed.\n"

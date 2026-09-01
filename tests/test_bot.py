@@ -448,7 +448,7 @@ check("/ps lists processes", any("%CPU" in t or "CPU(s)" in t for t in texts(sna
 PNG = b"\x89PNG\r\n\x1a\n" + b"fake image bytes" * 40
 real_screenshot = bot.sysmon.screenshot
 
-bot.sysmon.screenshot = lambda: (PNG, "")
+bot.sysmon.screenshot = lambda monitor=0: (PNG, "")
 push(555, "/screenshot")
 snap = wait_for(lambda s: any(m == "sendPhoto" for m, _ in s), timeout=30)
 check("/screenshot sends a photo", any(m == "sendPhoto" for m, _ in snap))
@@ -462,12 +462,72 @@ snap = wait_for(lambda s: any(m == "sendDocument" for m, _ in s[mark:]), timeout
 check("a rejected photo falls back to a document", any(m == "sendDocument" for m, _ in snap[mark:]))
 reject.discard("sendPhoto")
 
-bot.sysmon.screenshot = lambda: (None, "No display found (DISPLAY and WAYLAND_DISPLAY are both unset).")
+bot.sysmon.screenshot = lambda monitor=0: (None, "No display found (DISPLAY and WAYLAND_DISPLAY are both unset).")
 push(555, "/screenshot")
 snap = wait_for(lambda s: any("No display found" in t for t in texts(s)), timeout=30)
 check("a failed screenshot explains itself", any("No display found" in t for t in texts(snap)))
 
 bot.sysmon.screenshot = real_screenshot
+
+# --- two monitors ------------------------------------------------------------
+
+# A capture that came back smaller than the desktop used to be something you
+# had to notice by eye; the caption carries the size now.
+def _png_of(width: int, height: int) -> bytes:
+    return (b"\x89PNG\r\n\x1a\n" + b"\x00" * 8
+            + width.to_bytes(4, "big") + height.to_bytes(4, "big") + b"rest" * 20)
+
+
+check("a PNG's size is read from its header",
+      bot.sysmon.png_size(_png_of(3840, 1080)) == (3840, 1080))
+check("anything that is not a PNG has no size", bot.sysmon.png_size(b"nope") is None)
+check("a truncated PNG has no size either", bot.sysmon.png_size(b"\x89PNG\r\n\x1a\n") is None)
+
+asked_monitor: list[int] = []
+bot.sysmon.screenshot = lambda monitor=0: (
+    asked_monitor.append(monitor), (_png_of(3840, 1080), "")
+)[1]
+
+mark = len(sent)
+push(555, "/screenshot")
+snap = wait_for(lambda s: any(m == "sendPhoto" for m, _ in s[mark:]), timeout=30)
+shot = [p for m, p in snap[mark:] if m == "sendPhoto"][-1]
+check("/screenshot asks for every monitor", asked_monitor == [0], asked_monitor)
+check("the caption says so", "all monitors" in str(shot.get("caption", "")), shot)
+check("and carries the size that came back",
+      "3840x1080" in str(shot.get("caption", "")), shot)
+
+asked_monitor.clear()
+mark = len(sent)
+push(555, "/screenshot 2")
+snap = wait_for(lambda s: any(m == "sendPhoto" for m, _ in s[mark:]), timeout=30)
+shot = [p for m, p in snap[mark:] if m == "sendPhoto"][-1]
+check("/screenshot 2 asks for the second monitor", asked_monitor == [2], asked_monitor)
+check("and the caption names it", "monitor 2" in str(shot.get("caption", "")), shot)
+
+asked_monitor.clear()
+mark = len(sent)
+push(555, "/screenshot both please")
+snap = wait_for(lambda s: any(m == "sendPhoto" for m, _ in s[mark:]), timeout=30)
+check("words are not a monitor number", asked_monitor == [0], asked_monitor)
+
+bot.sysmon.screen_layout = lambda: "1. 1920x1080 at 0,0 (main)\n2. 1920x1080 at 1920,0\nAll together: 3840x1080"
+mark = len(sent)
+push(555, "/screens")
+snap = wait_for(lambda s: any("All together" in t for t in texts(s[mark:])), timeout=30)
+layout = next(t for t in texts(snap[mark:]) if "All together" in t)
+check("/screens lists both monitors", layout.count("1920x1080") == 2, layout)
+check("and the size of the two together", "3840x1080" in layout, layout)
+
+# A capture that fails still explains itself rather than sending nothing.
+bot.sysmon.screenshot = lambda monitor=0: (None, "Screenshot failed. No session.")
+mark = len(sent)
+push(555, "/screenshot")
+snap = wait_for(lambda s: any("Screenshot failed" in t for t in texts(s[mark:])), timeout=30)
+check("a failed capture is explained",
+      not any(m == "sendPhoto" for m, _ in snap[mark:]), [m for m, _ in snap[mark:]])
+
+bot.sysmon.screenshot = lambda monitor=0: (PNG, "")
 
 
 
@@ -1142,7 +1202,7 @@ check("and nothing listed has gone missing from the chain",
 
 # --- a picture of the screen after every task --------------------------------
 
-bot.sysmon.screenshot = lambda: (PNG, "")
+bot.sysmon.screenshot = lambda monitor=0: (PNG, "")
 bot.CLAUDE_BIN = NORMAL
 
 check("screenshots after tasks are on to begin with", bot.shots_enabled("555"))
@@ -1212,7 +1272,7 @@ snap = wait_for(lambda s: any("after every task" in t for t in texts(s[mark:])),
 check("/shots on turns them back on", bot.shots_enabled("555"))
 
 # A screen that cannot be captured must not attach a complaint to every task.
-bot.sysmon.screenshot = lambda: (None, "No display found.")
+bot.sysmon.screenshot = lambda monitor=0: (None, "No display found.")
 mark = len(sent)
 push(555, "one more task")
 snap = wait_for(lambda s: any("Done. Prompt was" in t for t in texts(s[mark:])), timeout=30)
@@ -1223,7 +1283,7 @@ check("and nothing is sent in its place",
       not any(m in ("sendPhoto", "sendDocument") for m, _ in sent[mark:]),
       [m for m, _ in sent[mark:]])
 
-bot.sysmon.screenshot = lambda: (PNG, "")
+bot.sysmon.screenshot = lambda monitor=0: (PNG, "")
 
 # Everything below this line was written before tasks took their own pictures,
 # and a photo landing mid-check would race the reply it is waiting for. The
@@ -2085,7 +2145,7 @@ check("filler words are ignored", bot.meaningful_words("send me a") == [], bot.m
 check("real words are kept", bot.meaningful_words("run the tests now") == ["run", "tests"], bot.meaningful_words("run the tests now"))
 
 # The screenshot goes out, and the leftover still runs as a task.
-bot.sysmon.screenshot = lambda: (PNG, "")
+bot.sysmon.screenshot = lambda monitor=0: (PNG, "")
 ARGV_LOG.write_text("")
 mark = len(sent)
 push(555, "תצלם לי את המסך")
@@ -2107,7 +2167,7 @@ bot.sysmon.screenshot = real_screenshot
 # /open must reach the machine and prove it landed with a screenshot.
 opened: list[str] = []
 bot.sysmon.open_target = lambda t: (True, f"Opened on host:\n{t}") if t else (False, "Usage: /open <url or path>")
-bot.sysmon.screenshot = lambda: (PNG, "")
+bot.sysmon.screenshot = lambda monitor=0: (PNG, "")
 mark = len(sent)
 push(555, "/open github.com")
 snap = wait_for(lambda s: any(m == "sendPhoto" for m, _ in s[mark:]), timeout=30)

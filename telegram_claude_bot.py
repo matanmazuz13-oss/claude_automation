@@ -785,7 +785,8 @@ Files:
 /zip <folder> - bundle a folder and send it here
 
 Watching the machine:
-/screenshot - a picture of the screen right now (or just ask for one)
+/screenshot - every monitor in one picture (/screenshot 2 for just the second)
+/screens - what monitors this machine has
 /sys - uptime, CPU, memory, disk, battery
 /ps - the busiest processes
 /open <url or path> - open a site or file on that screen
@@ -862,7 +863,7 @@ KNOWN_COMMANDS = (
     "unwatch", "clip", "clipboard", "ls", "dir", "files", "get",
     "version", "ver", "schedule", "menu", "update", "restart",
     "wakers", "waketimers", "quiet", "wakeup", "alarm",
-    "find", "recent", "latest", "zip",
+    "find", "recent", "latest", "zip", "screens", "monitors",
 )
 
 
@@ -921,7 +922,9 @@ def handle_command(chat_id: str, text: str) -> bool:
     elif cmd in ("ps", "top"):
         spawn(lambda: send_long(chat_id, sysmon.process_list(), "processes"))
     elif cmd in ("screenshot", "screen", "shot"):
-        spawn(lambda: do_screenshot(chat_id))
+        spawn(lambda: do_screenshot(chat_id, arg))
+    elif cmd in ("screens", "monitors"):
+        spawn(lambda: send_message(chat_id, sysmon.screen_layout()))
     elif cmd == "open":
         spawn(lambda: do_open(chat_id, arg))
     elif cmd == "apps":
@@ -1290,14 +1293,24 @@ def do_zip(chat_id: str, arg: str) -> None:
         pass
 
 
-def do_screenshot(chat_id: str) -> None:
+def do_screenshot(chat_id: str, arg: str = "") -> None:
+    choice = arg.strip()
+    monitor = int(choice) if choice.isdigit() else 0
+
     send_chat_action(chat_id, "upload_photo")
-    image, error = sysmon.screenshot()
+    image, error = sysmon.screenshot(monitor)
     if image is None:
         send_message(chat_id, error or "Screenshot failed.")
         return
+
+    # The size is read out of the PNG itself, so a capture that came back
+    # smaller than the desktop shows up in the caption rather than being
+    # something you have to notice by eye.
+    size = sysmon.png_size(image)
+    where = f"monitor {monitor}" if monitor else "all monitors"
+    measured = f" - {size[0]}x{size[1]}" if size else ""
     stamp = time.strftime("%Y-%m-%d %H:%M:%S")
-    send_photo(chat_id, "screen.png", image, caption=stamp)
+    send_photo(chat_id, "screen.png", image, caption=f"{stamp} ({where}{measured})")
 
 
 # A task usually ends by changing something on screen. Sending the picture
