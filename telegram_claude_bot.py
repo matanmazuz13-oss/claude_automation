@@ -2027,6 +2027,7 @@ def do_wakeup(chat_id: str, arg: str) -> None:
         return
 
     if choice in ("off", "cancel", "stop"):
+        state.update(MACHINE_KEY, alarm_at=None)
         send_message(chat_id, sysmon.cancel_wake_at()[1])
         return
 
@@ -2042,10 +2043,13 @@ def do_wakeup(chat_id: str, arg: str) -> None:
     if not okay:
         send_message(chat_id, message)
         return
+    # An alarm you set is the one wake worth interrupting you for: it is the
+    # moment you were waiting to do something with the machine.
+    state.update(MACHINE_KEY, alarm_at=time.time() + minutes * 60)
     send_message(
         chat_id,
         f"{message}\nThat is {sysmon.human_duration(minutes * 60)} from now.\n"
-        "Send /wakeup off to call it off.",
+        "I will tell you the moment it is up.\nSend /wakeup off to call it off.",
     )
 
 
@@ -2291,12 +2295,39 @@ def do_quiet(chat_id: str, arg: str) -> None:
     send_message(chat_id, reply + "\n\n" + reschedule_for_quiet())
 
 
+ALARM_SLACK_SECONDS = 180
+
+
+def alarm_came_due() -> bool:
+    """Was this wake the one-off alarm? Clears it either way once it is past.
+
+    Windows wakes a minute or so either side of the time it was given, so the
+    comparison is deliberately loose.
+    """
+    when = state.get(MACHINE_KEY).get("alarm_at")
+    if not isinstance(when, (int, float)):
+        return False
+    if time.time() < when - ALARM_SLACK_SECONDS:
+        return False
+    state.update(MACHINE_KEY, alarm_at=None)
+    return True
+
+
 def watch_tick(gap: float) -> None:
     """One round of the background loop, given how long since the last one."""
     # The clock jumping far further than we slept means the machine was
     # suspended in between - which is the only way to notice a wake, since
     # the process itself is never restarted by one.
-    if gap > WAKE_GAP and woke_on_our_alarm(gap):
+    if gap > WAKE_GAP and alarm_came_due():
+        # You asked for this one. It gets said out loud even mid-cycle and
+        # even at night, and the machine is held up so you can use it.
+        start_wake_grace()
+        announce(
+            f"Up, as you asked.\nHolding it awake for {WAKE_GRACE_SECONDS // 60} "
+            "minutes - connect or send me something.\n"
+            "Send /awake on to keep it up for longer."
+        )
+    elif gap > WAKE_GAP and woke_on_our_alarm(gap):
         # An alarm we set ourselves. Say nothing - the whole point is that
         # most of these ticks are nobody's business.
         begin_cycle_tick()

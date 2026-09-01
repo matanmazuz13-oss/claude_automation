@@ -684,6 +684,85 @@ snap = wait_for(lambda s: any("Could not set" in t for t in texts(s[mark:])), ti
 check("a refused alarm is not claimed as set",
       not any("Alarm set" in t for t in texts(snap[mark:])), texts(snap[mark:]))
 
+# --- the wake you actually asked for -----------------------------------------
+
+# Every other wake is background noise; this one is the moment you were
+# waiting for, so it is said out loud even mid-cycle and even at night.
+bot.sysmon.schedule_wake_at = lambda m: (
+    alarms.append(m), (True, "Alarm set. The machine will wake itself at 14:30.")
+)[1]
+bot.state.update(bot.MACHINE_KEY, alarm_at=None)
+bot.stop_cycle()
+bot.cancel_wake_grace()
+check("no alarm means no alarm wake", not bot.alarm_came_due())
+
+bot.state.update(bot.MACHINE_KEY, alarm_at=time.time() + 3600)
+check("an alarm still an hour off has not come due", not bot.alarm_came_due())
+check("and is left standing", bot.state.get(bot.MACHINE_KEY).get("alarm_at") is not None)
+
+# Windows wakes a minute either side of the time it was given.
+bot.state.update(bot.MACHINE_KEY, alarm_at=time.time() + 60)
+check("an alarm a minute early counts", bot.alarm_came_due())
+check("and is cleared once it has fired",
+      bot.state.get(bot.MACHINE_KEY).get("alarm_at") is None)
+check("so it never fires twice", not bot.alarm_came_due())
+
+alarms.clear()
+mark = len(sent)
+push(555, "/wakeup 30")
+snap = wait_for(lambda s: any("Alarm set" in t for t in texts(s[mark:])), timeout=20)
+check("setting an alarm records when it is due",
+      isinstance(bot.state.get(bot.MACHINE_KEY).get("alarm_at"), float),
+      bot.state.get(bot.MACHINE_KEY).get("alarm_at"))
+check("and promises to speak up",
+      any("the moment it is up" in t for t in texts(snap[mark:])), texts(snap[mark:]))
+
+# The wake it causes is announced and held, even with a cycle running.
+bot.state.update(bot.MACHINE_KEY, alarm_at=time.time() - 10)
+schedule_lookup_before = bot.sysmon.wake_schedule_minutes
+bot.sysmon.wake_schedule_minutes = lambda: 60
+bot.adopt_schedule()
+mark = len(sent)
+bot.watch_tick(gap=60 * 60)
+said = texts(sent[mark:])
+check("the alarm wake is announced even mid-cycle",
+      any("Up, as you asked" in t for t in said), said)
+check("and the machine is held up for it", bot._grace_until is not None)
+bot.cancel_wake_grace()
+
+# Even inside the quiet hours: you asked for it, so it is not noise.
+bot.state.update(bot.MACHINE_KEY, alarm_at=time.time() - 10)
+real_quiet = bot.in_quiet_hours
+bot.in_quiet_hours = lambda now=None: True
+mark = len(sent)
+bot.watch_tick(gap=60 * 60)
+check("quiet hours do not silence the alarm you set",
+      any("Up, as you asked" in t for t in texts(sent[mark:])), texts(sent[mark:]))
+bot.in_quiet_hours = real_quiet
+bot.cancel_wake_grace()
+
+# A wake with no alarm behind it goes back to being a quiet cycle tick.
+mark = len(sent)
+bot.watch_tick(gap=60 * 60)
+check("an ordinary tick is still silent", texts(sent[mark:]) == [], texts(sent[mark:]))
+
+cancelled_alarms.clear()
+bot.state.update(bot.MACHINE_KEY, alarm_at=time.time() + 600)
+mark = len(sent)
+push(555, "/wakeup off")
+snap = wait_for(lambda s: any("alarm is gone" in t for t in texts(s[mark:])), timeout=20)
+check("calling it off forgets it was ever due",
+      bot.state.get(bot.MACHINE_KEY).get("alarm_at") is None)
+
+# Nonsense in the stored value must not become an announcement.
+bot.state.update(bot.MACHINE_KEY, alarm_at="soon")
+check("an unreadable alarm time is ignored", not bot.alarm_came_due())
+bot.state.update(bot.MACHINE_KEY, alarm_at=None)
+
+bot.sysmon.wake_schedule_minutes = schedule_lookup_before
+bot.scheduled_wake_minutes = None
+bot.stop_cycle()
+
 # --- buttons -----------------------------------------------------------------
 
 # Typing /wakeup 5 and tapping a button do the same thing, but only one of them
@@ -1529,7 +1608,10 @@ armed.clear()
 slept_again.clear()
 mark = len(sent)
 push(555, "/sleep now")
-snap = wait_for(lambda s: any("Back to sleep" in t for t in texts(s[mark:])), timeout=20)
+# The reply goes out before the machine is actually put back down, so the
+# message arriving is not proof the alarm was set.
+snap = wait_for(lambda s: armed and any("Back to sleep" in t for t in texts(s[mark:])),
+                timeout=20)
 check("/sleep now keeps the cycle alive", bot.cycle_state() == 20, bot.cycle_state())
 check("and sets the next alarm", armed == [20 * 60], armed)
 check("it says when it will be back", any("within 20 minutes" in t for t in texts(snap[mark:])))
