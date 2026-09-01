@@ -2107,9 +2107,14 @@ def do_schedule(chat_id: str, arg: str) -> None:
         return
 
     adopt_schedule()
+    window = quiet_hours()
+    quiet_note = (
+        f"\nThose asleep hours are the quiet hours you set ({clock(window[0])} to "
+        f"{clock(window[1])}).\n" if window else "\n"
+    )
     send_message(
         chat_id,
-        message + "\n\n"
+        message + "\n" + quiet_note + "\n"
         "You do not have to tell me anything before you leave any more: when the "
         "machine sleeps, it comes back up on its own, looks for a message, and "
         f"goes back to sleep if there is none.\nAsk for anything and you will "

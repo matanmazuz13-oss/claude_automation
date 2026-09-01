@@ -537,7 +537,11 @@ check("a windowed schedule repeats daily", "-Daily" in script, script)
 check("starting at the hour given", "AddMinutes(420)" in script, script)
 check("and running only as long as the window",
       "New-TimeSpan -Minutes 960" in script, script)
-check("the reply names the hours", "between 07:00 and 23:00" in message, message)
+check("the reply names the awake hours", "Awake hours: 07:00 to 23:00" in message, message)
+# Naming one window invites reading it as the other, so both are spelled out.
+check("and the hours it stays asleep", "Asleep: 23:00 to 07:00" in message, message)
+check("saying plainly that it is not woken then",
+      "not woken at all" in message, message)
 check("a schedule with no window still runs round the clock",
       "around the clock" in sysmon.install_wake_schedule(60)[1])
 

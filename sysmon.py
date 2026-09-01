@@ -1291,16 +1291,24 @@ def install_wake_schedule(
         detail = (err or out).strip()[:300]
         return False, f"Could not create the wake schedule:\n{detail}"
 
-    if windowed:
-        first = f"{start_minutes // 60:02d}:{start_minutes % 60:02d}"
-        last = (start_minutes + window_minutes) % (24 * 60)
-        hours = f"between {first} and {last // 60:02d}:{last % 60:02d}"
-    else:
-        hours = "around the clock"
     note = "" if wake_timers_allowed() is not False else "\n\n" + WAKE_TIMERS_FIX
+    if not windowed:
+        return True, (
+            f"Windows will now wake this machine every {minutes} minutes, around "
+            "the clock.\nIt survives a restart, a crash, and a sleep nobody armed."
+            + note
+        )
+
+    # Naming only one of the two windows invites reading it as the other, so
+    # both are spelled out and labelled.
+    first = f"{start_minutes // 60:02d}:{start_minutes % 60:02d}"
+    end = (start_minutes + window_minutes) % (24 * 60)
+    last = f"{end // 60:02d}:{end % 60:02d}"
     return True, (
-        f"Windows will now wake this machine every {minutes} minutes, {hours}.\n"
-        "It survives a restart, a crash, and a sleep nobody armed." + note
+        f"Awake hours: {first} to {last}. In those hours Windows wakes this "
+        f"machine every {minutes} minutes.\n"
+        f"Asleep: {last} to {first}. It is not woken at all then.\n"
+        "This survives a restart, a crash, and a sleep nobody armed." + note
     )
 
 

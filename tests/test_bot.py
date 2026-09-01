@@ -1914,6 +1914,11 @@ snap = wait_for(lambda s: any("wake this machine every 60" in t for t in texts(s
                 timeout=20)
 check("the schedule is installed inside the waking hours",
       installed_args == [(60, 7 * 60, 16 * 60)], installed_args)
+# The two windows are the same numbers in the other order, so the reply says
+# which is which rather than leaving it to be worked out.
+check("the reply names the quiet hours it leaves alone",
+      any("quiet hours you set (23:00 to 07:00)" in t for t in texts(snap[mark:])),
+      texts(snap[mark:]))
 
 # Changing the quiet hours has to move the schedule, or the setting silently
 # fails to reach the one thing that wakes the machine on purpose.
@@ -2177,7 +2182,9 @@ downloads = WORK / "sub" / "downloads"
 ARGV_LOG.write_text("")
 mark = len(sent)
 push_file(555, {"document": {"file_id": "abc123", "file_name": "report.pdf"}})
-snap = wait_for(lambda s: any("Saved:" in t for t in texts(s[mark:])), timeout=30)
+# Two messages follow a bare file - where it landed, then what to do with it -
+# and the first arriving is not the end of the exchange.
+snap = wait_for(lambda s: any("Tell me what to do" in t for t in texts(s[mark:])), timeout=30)
 check("a sent file is saved", any("Saved:" in t for t in texts(snap[mark:])), texts(snap[mark:]))
 saved = downloads / "report.pdf"
 check("the file lands in downloads/", saved.is_file(), list(downloads.glob("*")) if downloads.exists() else "no folder")
