@@ -2010,7 +2010,8 @@ WAKEUP_USAGE = (
     "/wakeup off      forget the alarm\n\n"
     "A sleeping machine cannot hear you, so the alarm has to be set while it is "
     "awake - which includes the couple of minutes it is up on each /schedule "
-    "check. Send this any time: it is picked up on the next one."
+    "check. Send this any time: it is picked up on the next one, and the alarm "
+    "is set from that moment."
 )
 
 
@@ -2042,6 +2043,18 @@ def do_wakeup(chat_id: str, arg: str) -> None:
     if choice in ("off", "cancel", "stop"):
         state.update(MACHINE_KEY, alarm_at=None)
         send_message(chat_id, sysmon.cancel_wake_at()[1])
+        return
+
+    # Reading this message at all means the machine is already up, so there is
+    # nothing here to wake - a natural thing to type, and worth answering
+    # rather than filing under "not a time".
+    if choice in ("now", "wake", "up"):
+        send_message(
+            chat_id,
+            "The machine is already awake - that is how I am reading this.\n"
+            "/wakeup is for a wake later on: /wakeup 45, or /wakeup 14:30.\n"
+            "To keep it up from now, send /awake on.",
+        )
         return
 
     minutes = minutes_until(choice)

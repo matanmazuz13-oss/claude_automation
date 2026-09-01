@@ -721,6 +721,16 @@ check("/wakeup alone explains itself", alarms == [], alarms)
 check("and says why it must be set while awake",
       any("cannot hear you" in t for t in texts(snap[mark:])), texts(snap[mark:]))
 
+# "Now" is a natural thing to type, and reading the message at all means the
+# machine is up - so it gets an answer rather than the usage text.
+alarms.clear()
+mark = len(sent)
+push(555, "/wakeup now")
+snap = wait_for(lambda s: any("already awake" in t for t in texts(s[mark:])), timeout=20)
+check("/wakeup now sets no alarm", alarms == [], alarms)
+check("it says what to send instead",
+      any("/awake on" in t for t in texts(snap[mark:])), texts(snap[mark:]))
+
 mark = len(sent)
 push(555, "/wakeup tomorrow morning")
 snap = wait_for(lambda s: any("Usage:" in t for t in texts(s[mark:])), timeout=20)
