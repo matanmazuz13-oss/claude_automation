@@ -1982,7 +1982,7 @@ def do_cycle(chat_id: str, arg: str) -> None:
 SCHEDULE_USAGE = (
     "Usage:\n"
     "/schedule 60     have Windows wake this machine every 60 minutes, for good\n"
-    "/schedule off    stop that\n\n"
+    "/schedule off    stop that (asks you to confirm - it strands the machine)\n\n"
     "Unlike /cycle, this survives a restart, a crash, and a sleep nobody armed - "
     "so it still works when you forgot to send anything before you left.\n"
     f"The interval can be {CYCLE_MIN_MINUTES} to {CYCLE_MAX_MINUTES} minutes."
@@ -2133,7 +2133,20 @@ def do_schedule(chat_id: str, arg: str) -> None:
         )
         return
 
-    if choice in ("off", "stop", "0"):
+    if choice in ("off", "stop", "0", "off confirm", "confirm"):
+        # Turning this off from away is the one change that cannot be undone
+        # from away: with nothing left to wake the machine, no message will
+        # ever be read again until somebody is standing at it.
+        if "confirm" not in choice:
+            send_message(
+                chat_id,
+                "This is the only thing that wakes the machine while it sleeps.\n"
+                "Turn it off and nothing you send will be read until you are back "
+                "at the machine yourself - not even /schedule to switch it on "
+                "again.\n\n"
+                "Send /schedule off confirm if that is what you want.",
+            )
+            return
         okay, message = sysmon.remove_wake_schedule()
         if okay:
             scheduled_wake_minutes = None

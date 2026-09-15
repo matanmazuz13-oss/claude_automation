@@ -1945,9 +1945,9 @@ check("a restart finds the schedule again", bot.adopt_schedule() == 60)
 check("and turns the cycle back on", bot.cycle_state() == 60, bot.cycle_state())
 
 mark = len(sent)
-push(555, "/schedule off")
+push(555, "/schedule off confirm")
 snap = wait_for(lambda s: any("no longer wake itself" in t for t in texts(s[mark:])), timeout=20)
-check("/schedule off removes it", removed == [1], removed)
+check("a confirmed /schedule off removes it", removed == [1], removed)
 check("and stops the cycle with it", bot.cycle_state() is None, bot.cycle_state())
 check("and stops claiming Windows holds an alarm", bot.scheduled_wake_minutes is None)
 
@@ -2016,6 +2016,26 @@ check("changing the quiet hours moves the schedule",
       installed_args == [(60, 8 * 60, 14 * 60)], installed_args)
 check("and says so in the same breath",
       any("wake this machine every 60" in t for t in texts(snap[mark:])), texts(snap[mark:]))
+
+# Turning the schedule off from away cannot be undone from away, so it takes
+# a deliberate word rather than a tap.
+removed.clear()
+mark = len(sent)
+push(555, "/schedule off")
+snap = wait_for(lambda s: any("only thing that wakes" in t for t in texts(s[mark:])), timeout=20)
+check("/schedule off alone only warns", removed == [], removed)
+check("and says what it would cost",
+      any("until you are back" in t for t in texts(snap[mark:])), texts(snap[mark:]))
+check("the schedule is untouched", bot.cycle_state() is not None, bot.cycle_state())
+
+mark = len(sent)
+push(555, "/schedule off confirm")
+snap = wait_for(lambda s: any("no longer wake itself" in t for t in texts(s[mark:])), timeout=20)
+check("confirming does turn it off", removed == [1], removed)
+check("and the cycle stops with it", bot.cycle_state() is None, bot.cycle_state())
+
+push(555, "/schedule 60")
+wait_for(lambda s: bot.cycle_state() == 60, timeout=20)
 
 installed_args.clear()
 mark = len(sent)
