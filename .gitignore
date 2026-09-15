@@ -1,0 +1,3 @@
+# Python bytecode, regenerated whenever a skill script runs
+__pycache__/
+*.py[cod]
