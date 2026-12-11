@@ -4,95 +4,165 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>מה נעלם מהשולחן</title>
-<meta name="claude:search" content="משחק זיכרון יומי בעברית: פריטים מונחים על מפת שולחן משובצת, אחרי כמה שניות מפה מכסה אותם ומשהו משתנה. השחקן מנחש מה נעלם, מה היה, איפה עמד כל פריט ומה זז. כולל אתגר יומי, רצף ימים ומסע שלבים שלא נגמר, בדומה למשחק קים.">
+<meta name="claude:search" content="משחק זיכרון יומי בעברית: חפצים מאוירים מונחים על צלחות, על מפת שולחן משובצת ושולחן עץ. אחרי כמה שניות מפה מכסה אותם ומשהו משתנה. השחקן מנחש מה נעלם, מה היה, איפה עמד כל חפץ ומה זז. יש בו אתגר יומי, רצף ימים ומסע שלבים שלא נגמר, בדומה למשחק קים.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
-<link href="https://fonts.googleapis.com/css2?family=Rubik:wght@400;600;800&family=Secular+One&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Karantina:wght@700&family=Rubik:wght@400;500;700&display=swap" rel="stylesheet">
 <style>
-/* VOICE: playful and warm, a kitchen-table game, never childish
-   IDEA: Kim's game on a picnic tablecloth: a tray of things, a cloth thrown over, something gone
-   PICTURE: the board itself, a red gingham cloth with plates holding the items, a cloth sliding over it
-   COLOUR and TYPE: tomato gingham on white, deep ink, cobalt buttons; Secular One titles, Rubik body
-   LAYOUT: modest title row, board as the hero, prompt and answer chips under it, stats on home */
-:root{color-scheme:light dark;--bg:light-dark(#fffaf6,#1b1416);--ink:light-dark(#1d2230,#f6ece8);--mute:light-dark(#5d6170,#bfb1ad);
---red:light-dark(#d6423a,#b8453d);--cloth:light-dark(#fff,#2a1d1f);--stripe:light-dark(#d6423a2e,#d6423a40);--plate:light-dark(#fff,#3a2b2d);
---blue:light-dark(#2457c5,#7ea3ff);--btnink:light-dark(#fff,#0f1630);--ok:light-dark(#1d8a4e,#5fd394);--bad:light-dark(#c62f2f,#ff7b7b);--card:light-dark(#fff,#251b1d);--line:light-dark(#e9dcd6,#40302f)}
+/* VOICE: a crafted tabletop game, warm and tactile, like a boxed family game, not an app template
+   IDEA: Kim's game on a kitchen table: a walnut table, a red gingham cloth, ceramic plates, a cloth thrown over
+   PICTURE: the cloth and plates are the screen; every object is a hand-drawn illustration in one ink-line style
+   COLOUR and TYPE: walnut ground, tomato gingham, paper slips, ink; Karantina condensed titles, Rubik text
+   LAYOUT: poster title and scoreboard on the wood, board as hero, paper slips beneath for prompts and answers */
+:root{color-scheme:light dark;
+--wood:light-dark(#7b4f2e,#2e1d13);--wood2:light-dark(#6b4226,#24160e);--onwood:#fff3e2;--onwood2:light-dark(#f1d5b4,#c9a888);
+--paper:light-dark(#fffaf2,#f6ecdd);--ink:#22201f;--mute:#6e655c;--rule:#e4d6c3;
+--red:#d1392f;--red2:#a92a22;--cloth:#fffdf8;--ok:#2d8a4e;--bad:#c62f2f;--sel:#22201f}
 :root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
 *{box-sizing:border-box;min-width:0}
-body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Rubik,system-ui,sans-serif;overflow-x:clip}
-h1,h2{font-family:"Secular One",Rubik,sans-serif;font-weight:400;line-height:1.05;text-wrap:balance;margin:0}
-h1{font-size:clamp(32px,6vw,48px)}h2{font-size:clamp(24px,4vw,32px)}
-.wrap{max-width:980px;margin:0 auto;padding:clamp(16px,3vw,32px) max(4vw,14px) 48px}
-.top{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;margin-bottom:16px}
-.chips{display:flex;flex-wrap:wrap;gap:8px}
-.chip{background:var(--card);border:1px solid var(--line);border-radius:999px;padding:6px 14px;font-weight:600;white-space:nowrap}
-.chip b{color:var(--red);font-size:18px}
-.table{position:relative;border-radius:22px;padding:clamp(10px,2.5vw,22px);overflow:hidden;background:
-repeating-linear-gradient(0deg,var(--stripe) 0 22px,transparent 22px 44px),repeating-linear-gradient(90deg,var(--stripe) 0 22px,transparent 22px 44px),var(--cloth);
-box-shadow:0 18px 40px -18px #0006,inset 0 0 0 6px var(--red)}
-.board{display:grid;gap:clamp(6px,1.6vw,14px)}
-.cell{aspect-ratio:1;display:grid;place-items:center;border-radius:50%;position:relative;border:0;padding:0;background:none;font:inherit;color:inherit}
-.plate{width:100%;height:100%;border-radius:50%;background:radial-gradient(circle at 50% 45%,var(--plate) 55%,color-mix(in srgb,var(--plate) 80%,#000) 72%,var(--plate) 74%);
-box-shadow:0 4px 8px -3px #0005;display:grid;place-items:center;align-content:center;transition:transform .15s}
-.em{font-size:clamp(30px,9vw,56px);line-height:1}
-.board.small .em{font-size:clamp(20px,5vw,40px)}
-.nm{font-size:13px;font-weight:600;color:var(--mute);line-height:1.1;text-align:center;max-width:90%}
-.cell.tap{cursor:pointer}.cell.tap:hover .plate{transform:scale(1.06)}
-.cell.sel .plate{box-shadow:0 0 0 4px var(--blue)}
-.cell.ok .plate{box-shadow:0 0 0 4px var(--ok)}.cell.bad .plate{box-shadow:0 0 0 4px var(--bad)}
-.cell.was .plate{box-shadow:0 0 0 4px var(--ok);outline:3px dashed var(--ok);outline-offset:4px}
-.cloth{position:absolute;inset:0;background:repeating-linear-gradient(0deg,#ffffff38 0 22px,transparent 22px 44px),repeating-linear-gradient(90deg,#ffffff38 0 22px,transparent 22px 44px),var(--red);
-transform:translateY(-102%);transition:transform .55s cubic-bezier(.6,.05,.3,1);display:grid;place-items:center;color:#fff;font:28px "Secular One",sans-serif}
+html{background:var(--wood)}
+body{margin:0;color:var(--onwood);font:16px/1.55 Rubik,system-ui,sans-serif;overflow-x:clip;min-height:100vh;
+background:repeating-linear-gradient(91deg,transparent 0 38px,#00000014 38px 40px,transparent 40px 95px,#ffffff0a 95px 97px),
+repeating-linear-gradient(90.6deg,var(--wood) 0 140px,var(--wood2) 140px 210px,var(--wood) 210px 330px)}
+h1,h2,.k{font-family:Karantina,"Rubik",sans-serif;font-weight:700;line-height:.95;margin:0;letter-spacing:.01em}
+h1{font-size:clamp(46px,9vw,76px);text-wrap:balance}
+h2{font-size:clamp(30px,4.6vw,40px)}
+.wrap{max-width:1000px;margin:0 auto;padding:clamp(18px,3.5vw,40px) max(4vw,14px) 56px}
+.top{display:flex;flex-wrap:wrap;align-items:end;justify-content:space-between;gap:14px 24px;margin-bottom:clamp(16px,3vw,26px)}
+.sub{color:var(--onwood2);margin:6px 0 0;font-size:16px}
+.score{display:flex;gap:0;border-top:2px solid #fff3e255;border-bottom:2px solid #fff3e255}
+.score div{padding:6px 16px;text-align:center;border-inline-start:1px solid #fff3e233}.score div:first-child{border:0}
+.score b{display:block;font:700 40px/1 Karantina,sans-serif;color:var(--onwood)}
+.score span{font-size:13px;color:var(--onwood2);white-space:nowrap}
+.table{position:relative;padding:clamp(12px,2.6vw,26px);overflow:hidden;border-radius:6px;
+background:repeating-linear-gradient(0deg,#d1392f33 0 24px,transparent 24px 48px),repeating-linear-gradient(90deg,#d1392f33 0 24px,transparent 24px 48px),var(--cloth);
+box-shadow:0 2px 0 #0002,0 30px 50px -22px #000c,inset 0 0 0 1px #0001}
+.board{display:grid;gap:clamp(6px,1.8vw,16px)}
+.cell{aspect-ratio:1;display:grid;place-items:center;border:0;padding:0;background:none;font:inherit;color:var(--ink);border-radius:50%;position:relative}
+.plate{width:100%;height:100%;border-radius:50%;display:grid;place-items:center;align-content:center;position:relative;transition:transform .15s;
+background:radial-gradient(circle at 50% 50%,#f4efe7 0 52%,#e6ddd0 58%,#fbf8f3 63%,#fff 70%,#e9e1d5 100%);
+box-shadow:0 6px 10px -4px #0005,0 1px 0 #0002}
+.ill{width:76%;height:76%;overflow:visible;stroke-width:2.4;stroke-linejoin:round;stroke-linecap:round}
+.ill :is(path,circle,ellipse,rect):not([stroke]){stroke:#2a211c}
+.nm{position:absolute;bottom:9%;font-size:13px;font-weight:500;color:var(--mute);line-height:1;white-space:nowrap}
+.has-nm .ill{transform:translateY(-7%);width:64%;height:64%}
+.cell.tap{cursor:pointer}.cell.tap:hover .plate{transform:scale(1.05)}
+.cell.sel .plate{box-shadow:0 0 0 4px var(--sel),0 6px 10px -4px #0005}
+.cell.ok .plate{box-shadow:0 0 0 5px var(--ok)}.cell.bad .plate{box-shadow:0 0 0 5px var(--bad)}
+.cell.was .plate{box-shadow:0 0 0 5px var(--ok),0 0 0 10px #2d8a4e33}
+.cloth{position:absolute;inset:-4px;display:grid;place-items:center;color:#fff;font:700 clamp(34px,6vw,54px) Karantina,sans-serif;
+background:repeating-linear-gradient(0deg,#ffffff40 0 24px,transparent 24px 48px),repeating-linear-gradient(90deg,#ffffff40 0 24px,transparent 24px 48px),var(--red);
+transform:translateY(-104%) rotate(-1.5deg);transform-origin:top right;transition:transform .6s cubic-bezier(.6,.05,.3,1);box-shadow:0 14px 24px #0006}
 .cloth.on{transform:none}
 @media(prefers-reduced-motion:reduce){.cloth,.plate{transition:none}}
-.bar{height:8px;border-radius:9px;background:var(--line);overflow:hidden;margin:12px 0 4px}.bar i{display:block;height:100%;background:var(--red);width:100%}
-.panel{margin-top:16px}
-.prompt{font-size:20px;font-weight:600;margin:0 0 10px;display:flex;align-items:center;gap:12px;flex-wrap:wrap}
-.target{font-size:44px;background:var(--card);border:1px solid var(--line);border-radius:16px;padding:4px 14px}
-.opts{display:grid;grid-template-columns:repeat(auto-fill,minmax(96px,1fr));gap:8px}
-.opt{min-height:44px;border:2px solid var(--line);background:var(--card);color:var(--ink);border-radius:14px;padding:8px 4px;font:inherit;cursor:pointer;display:grid;justify-items:center;gap:2px}
-.opt .em{font-size:30px}.opt .nm{font-size:13px}
-.opt.sel{border-color:var(--blue);box-shadow:0 0 0 2px var(--blue)}
-.opt.ok{border-color:var(--ok);background:color-mix(in srgb,var(--ok) 16%,var(--card))}
-.opt.bad{border-color:var(--bad);background:color-mix(in srgb,var(--bad) 16%,var(--card))}
-.opt.miss{border-style:dashed;border-color:var(--ok)}
-.btn{min-height:48px;border:0;border-radius:14px;background:var(--blue);color:var(--btnink);font:600 17px Rubik,sans-serif;padding:10px 22px;cursor:pointer}
-.btn.alt{background:var(--card);color:var(--ink);border:2px solid var(--line)}
-.btn:disabled{opacity:.45;cursor:default}
-button:focus-visible{outline:3px solid var(--blue);outline-offset:3px}
-.row{display:flex;flex-wrap:wrap;gap:10px;margin-top:14px;align-items:center}
-.msg{font-size:18px;font-weight:600}.msg.good{color:var(--ok)}.msg.poor{color:var(--bad)}
-.home{display:grid;gap:18px}
-.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr));gap:14px}
-.card{background:var(--card);border:1px solid var(--line);border-radius:20px;padding:20px;display:grid;gap:10px;align-content:start}
-.card p{margin:0;color:var(--mute)}
-.hist{display:grid;grid-template-columns:repeat(14,minmax(0,1fr));gap:4px;align-items:end;height:90px}
-.hist div{display:grid;grid-template-rows:1fr auto;height:100%;gap:3px;text-align:center;font-size:13px;color:var(--mute)}
-.hist span{align-self:end;background:var(--red);border-radius:5px 5px 2px 2px;min-height:3px}
-.hist .none span{background:var(--line)}
-.rules{color:var(--mute);margin:0;padding-inline-start:20px}
+.bar{height:6px;background:#00000040;border-radius:6px;overflow:hidden;margin:14px 0 0}.bar i{display:block;height:100%;background:var(--onwood);width:100%}
+.slip{background:var(--paper);color:var(--ink);border-radius:4px;padding:clamp(16px,2.6vw,24px);margin-top:16px;box-shadow:0 2px 0 #0002,0 16px 30px -18px #000a}
+.meta{display:flex;justify-content:space-between;flex-wrap:wrap;gap:6px 16px;margin-bottom:12px;color:var(--onwood2);font-size:15px}
+.meta b{color:var(--onwood);font-weight:500}
+.prompt{font-size:20px;font-weight:500;margin:0 0 14px;display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.target{width:64px;height:64px;display:grid;place-items:center;background:#fff;border:1px solid var(--rule);border-radius:50%}
+.target .ill{width:78%;height:78%}
+.opts{display:grid;grid-template-columns:repeat(auto-fill,minmax(92px,1fr));gap:10px}
+.opt{min-height:44px;aspect-ratio:1/1.08;border:1px solid var(--rule);background:#fff;color:var(--ink);border-radius:10px;padding:8px 4px 6px;font:inherit;cursor:pointer;
+display:grid;grid-template-rows:1fr auto;justify-items:center;align-items:center;gap:2px;box-shadow:0 2px 0 #0000000f;transition:transform .12s}
+.opt .ill{width:72%;height:100%;max-height:64px}.opt .nm{position:static;font-size:13px}
+.opt:hover{transform:translateY(-2px)}
+.opt.sel{border-color:var(--sel);box-shadow:0 0 0 2px var(--sel)}
+.opt.ok{border-color:var(--ok);box-shadow:0 0 0 3px var(--ok)}
+.opt.bad{border-color:var(--bad);box-shadow:0 0 0 3px var(--bad);opacity:.85}
+.opt.miss{border:2px dashed var(--ok)}
+.btn{min-height:50px;border:0;border-radius:8px;background:var(--red);color:#fff;font:500 17px Rubik,sans-serif;padding:10px 24px;cursor:pointer;box-shadow:0 3px 0 var(--red2)}
+.btn:active{transform:translateY(2px);box-shadow:0 1px 0 var(--red2)}
+.btn.alt{background:transparent;color:var(--ink);box-shadow:inset 0 0 0 2px #22201f40}
+.onwood .btn.alt{color:var(--onwood);box-shadow:inset 0 0 0 2px #fff3e266}
+.btn:disabled{opacity:.4;cursor:default;transform:none}
+button:focus-visible{outline:3px solid #3a78d8;outline-offset:3px}
+.row{display:flex;flex-wrap:wrap;gap:10px;margin-top:16px;align-items:center}
+.msg{font:700 34px/1 Karantina,sans-serif}.msg.good{color:var(--ok)}.msg.poor{color:var(--bad)}
+.hero{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(0,1fr);gap:clamp(16px,3vw,28px);align-items:stretch}
+.acts{display:grid;gap:16px;align-content:start}
+.acts .slip{margin:0;display:grid;gap:10px}
+.acts p,.slip p{margin:0;color:var(--mute)}
+.hist{display:grid;grid-template-columns:repeat(14,minmax(0,1fr));gap:5px;align-items:end;height:96px;margin-top:6px}
+.hist div{display:grid;grid-template-rows:1fr auto;height:100%;gap:4px;text-align:center;font-size:13px;color:var(--mute)}
+.hist span{align-self:end;background:var(--red);border-radius:3px 3px 1px 1px;min-height:3px}
+.hist .none span{background:var(--rule)}
+.two{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));gap:16px}
+.rules{list-style:none;padding:0;margin:8px 0 0;display:grid;gap:10px}
+.rules li{display:grid;grid-template-columns:44px 1fr;gap:12px;align-items:center}
+.rules .target{width:44px;height:44px}
 .note{font-size:13px;color:var(--mute)}
-@media(max-width:600px){.opts{grid-template-columns:repeat(auto-fill,minmax(78px,1fr))}.nm{font-size:13px}.board .nm{display:none}}
+.big{font:700 clamp(84px,16vw,140px)/.9 Karantina,sans-serif;color:var(--red)}
+@media(max-width:760px){.hero{grid-template-columns:1fr}}
+@media(max-width:600px){.opts{grid-template-columns:repeat(auto-fill,minmax(76px,1fr))}.board .nm{display:none}.has-nm .ill{transform:none;width:76%;height:76%}.score b{font-size:34px}.score div{padding:4px 12px}}
 </style>
 </head>
 <body>
 <div class="wrap">
-  <div class="top"><h1 id="ttl">מה נעלם מהשולחן?</h1><div class="chips" id="chips"></div></div>
+  <div class="top onwood"><div><h1>מה נעלם מהשולחן?</h1><p class="sub">משחק זיכרון ליום־יום</p></div><div class="score" id="score"></div></div>
   <div id="app"><p>טוען…</p></div>
 </div>
 <script>
 {
-const RAW={
-fruit:"🍎תפוח|🍌בננה|🍇ענבים|🍓תות|🍉אבטיח|🍐אגס|🍒דובדבן|🍍אננס|🥝קיווי|🍋לימון|🍑אפרסק|🥥קוקוס",
-veg:"🥕גזר|🌽תירס|🥦ברוקולי|🍆חציל|🥒מלפפון|🍅עגבנייה|🧅בצל|🥔תפוח אדמה|🌶️פלפל חריף|🍄פטרייה",
-food:"🍕פיצה|🍔המבורגר|🥐קרואסון|🧀גבינה|🥚ביצה|🍩דונאט|🍪עוגייה|🍰עוגה|🍦גלידה|🥨בייגלה|🍿פופקורן|🥞פנקייק",
-animal:"🐶כלב|🐱חתול|🐭עכבר|🐰ארנב|🦊שועל|🐻דוב|🐼פנדה|🐸צפרדע|🐵קוף|🦁אריה|🐯נמר|🐮פרה|🐷חזיר|🐔תרנגולת|🐧פינגווין|🦉ינשוף|🐢צב|🐙תמנון|🦋פרפר|🐝דבורה",
-thing:"⏰שעון מעורר|🔑מפתח|✂️מספריים|📎מהדק|🖊️עט|📚ספרים|💡נורה|🔦פנס|🧲מגנט|🪑כיסא|🕯️נר|🧸דובי|🎈בלון|🎁מתנה|👓משקפיים|☂️מטרייה|🧦גרביים|👟נעל|🎩כובע|💍טבעת",
-ride:"🚗מכונית|🚌אוטובוס|🚲אופניים|✈️מטוס|🚀טיל|⛵סירה|🚂רכבת|🚁מסוק|🛴קורקינט|🚜טרקטור",
-play:"🎸גיטרה|🥁תוף|🎺חצוצרה|🎻כינור|🎹פסנתר|⚽כדורגל|🏀כדורסל|🎾טניס|🏆גביע|🎲קובייה",
-nature:"🌻חמנייה|🌵קקטוס|🌲עץ אשוח|🍁עלה|🌙ירח|⭐כוכב|🌈קשת|❄️פתית שלג|🔥אש|🌊גל",
-home:"🔨פטיש|🔧מפתח ברגים|🪣דלי|🧹מטאטא|🧽ספוג|🪴עציץ|☕קפה|🍵תה|🥄כפית|🍴סכו״ם"};
-const ITEMS=[];
-for(const c in RAW)for(const s of RAW[c].split('|')){const m=s.match(/^([^֐-׿]+)(.+)$/);ITEMS.push({e:m[1],n:m[2],c,id:ITEMS.length})}
+/* ---------- illustrations: 64×64, one ink-line style ---------- */
+const HL='stroke="#ffffffaa" fill="none" stroke-width="3"';
+const sunflower=()=>{let s='<path d="M32 40v20" fill="none" stroke="#3d7a35" stroke-width="4"/><path d="M32 52c6-6 12-6 16-4-4 5-10 6-16 4z" fill="#5aa64b"/>';
+ for(let i=0;i<12;i++)s+=`<ellipse cx="32" cy="12" rx="5" ry="10" fill="#f6c33c" transform="rotate(${i*30} 32 28)"/>`;return s+'<circle cx="32" cy="28" r="9" fill="#7a4a24"/>'};
+const dots=(a)=>a.map(([x,y])=>`<circle cx="${x}" cy="${y}" r="3.6" fill="#2a211c" stroke="none"/>`).join('');
+const ART=[
+['תפוח','food',`<path d="M32 20c-6-5-20-4-20 12 0 14 10 24 15 24 2 0 3-1 5-1s3 1 5 1c5 0 15-10 15-24 0-16-14-17-20-12z" fill="#e2463b"/><path d="M32 20c0-5 1-9 4-12" fill="none"/><path d="M34 14c4-6 12-6 14-4-3 5-10 6-14 4z" fill="#5aa64b"/><path d="M18 31c1-5 4-8 8-8" ${HL}/>`],
+['בננה','food',`<path d="M12 18c2 22 18 34 40 30 3-1 3-4 0-5-18 2-30-8-33-26-1-3-7-3-7 1z" fill="#f6c33c"/><path d="M12 17l-3-6 6 2z" fill="#7a5a2a"/><path d="M19 25c4 10 12 16 22 18" ${HL}/>`],
+['אגס','food',`<path d="M32 14c-5 0-6 6-6 10 0 6-12 10-12 22 0 8 8 12 18 12s18-4 18-12c0-12-12-16-12-22 0-4-1-10-6-10z" fill="#b5cf4f"/><path d="M32 14c0-4 1-6 3-8" fill="none"/><path d="M21 44c0-5 3-8 6-10" ${HL}/>`],
+['דובדבנים','food',`<path d="M21 38c2-14 8-22 19-28M45 39c-2-12-3-20-5-29" fill="none"/><path d="M40 10c6-3 12-1 14 3-6 3-11 2-14-3z" fill="#5aa64b"/><circle cx="21" cy="45" r="10" fill="#c42f3a"/><circle cx="45" cy="46" r="10" fill="#c42f3a"/><path d="M15 42c1-3 3-4 5-4M39 43c1-3 3-4 5-4" ${HL}/>`],
+['לימון','food',`<path d="M6 38c4-14 18-24 32-22 8 1 14 4 20 2-2 6-2 10-4 16-4 14-18 22-32 20-6-1-10-2-16 0 0-6 1-10 0-16z" fill="#f6d23c"/><path d="M17 33c4-6 10-9 17-9" ${HL}/>`],
+['תות','food',`<path d="M32 58C18 50 10 38 12 28c1-6 8-8 20-8s19 2 20 8c2 10-6 22-20 30z" fill="#e2463b"/><path d="M20 22l4-8 5 6 3-9 3 9 5-6 4 8c-8 3-16 3-24 0z" fill="#5aa64b"/>${[[24,32],[32,30],[40,32],[28,40],[36,40],[32,48]].map(([x,y])=>`<ellipse cx="${x}" cy="${y}" rx="1.3" ry="2" fill="#ffe08a" stroke="none"/>`).join('')}`],
+['אבטיח','food',`<path d="M6 24h52c0 17-12 30-26 30S6 41 6 24z" fill="#4f9a45"/><path d="M11 24h42c0 13-9 24-21 24S11 37 11 24z" fill="#ef5a5a"/>${[[24,32],[32,37],[40,32],[28,41],[36,41]].map(([x,y])=>`<ellipse cx="${x}" cy="${y}" rx="1.6" ry="2.6" fill="#2a211c" stroke="none"/>`).join('')}`],
+['גזר','food',`<path d="M40 22L14 54c-2 2 0 4 2 2l32-26c4-4-4-12-8-8z" fill="#f08a2c"/><path d="M42 22c-2-8 2-14 6-16 0 6-2 10-6 16zM44 24c6-4 12-4 16 0-6 3-11 3-16 0zM43 23c2-6 8-10 14-10-2 6-8 9-14 10z" fill="#5aa64b"/><path d="M26 42l4 3M32 35l4 3M20 49l3 2" fill="none"/>`],
+['פטרייה','food',`<path d="M25 36h14l2 18c0 3-18 3-18 0z" fill="#fbf2e2"/><path d="M8 36C8 22 18 12 32 12s24 10 24 24z" fill="#e2463b"/><circle cx="22" cy="25" r="4" fill="#fff" stroke="none"/><circle cx="38" cy="20" r="3" fill="#fff" stroke="none"/><circle cx="45" cy="30" r="3.5" fill="#fff" stroke="none"/><circle cx="31" cy="31" r="2.5" fill="#fff" stroke="none"/>`],
+['ביצה','food',`<path d="M32 8c-10 0-18 18-18 30 0 10 8 18 18 18s18-8 18-18C50 26 42 8 32 8z" fill="#fff8ee"/><path d="M22 32c1-6 4-11 7-13" stroke="#e7d8c2" fill="none" stroke-width="3"/>`],
+['גבינה','food',`<path d="M6 40l38-22 14 8v14z" fill="#f8cf4a"/><path d="M6 40h52v14H6z" fill="#efb52f"/><circle cx="18" cy="47" r="3" fill="#d99a1e" stroke="none"/><circle cx="40" cy="49" r="2.5" fill="#d99a1e" stroke="none"/><ellipse cx="38" cy="31" rx="4" ry="2" fill="#d99a1e" stroke="none"/>`],
+['דונאט','food',`<circle cx="32" cy="34" r="22" fill="#d99a5b"/><path d="M12 32c0-12 9-20 20-20s20 8 20 20c0 4-3 5-5 6-3 3-6 0-9 2-4 2-8 0-12 0-4 0-7 3-10 0-2-2-4-3-4-8z" fill="#f29bb4"/><circle cx="32" cy="31" r="7" fill="#efe8de"/><path d="M20 24l3 2" stroke="#3f7fd6"/><path d="M40 19l3-1" stroke="#f6c33c"/><path d="M45 29l2 3" stroke="#5aa64b"/><path d="M23 37l-1 3" stroke="#fff"/><path d="M30 19l-2 2" stroke="#fff"/>`],
+['קאפקייק','food',`<path d="M16 36h32l-4 20H20z" fill="#f29bb4"/><path d="M24 36l2 20M32 36v20M40 36l-2 20" fill="none" stroke-width="1.6"/><path d="M14 36c-2-8 6-12 10-12 0-6 4-10 8-10s8 4 8 10c4 0 12 4 10 12z" fill="#fbf2e2"/><circle cx="32" cy="11" r="5" fill="#e2463b"/>`],
+['גלידה','food',`<path d="M20 30l12 28 12-28z" fill="#e6a85a"/><path d="M24 36l14 8M22 31l18 11M41 36L28 49" fill="none" stroke-width="1.4"/><path d="M18 31c-4-1-4-8 0-10 0-8 6-13 14-13s14 5 14 13c4 2 4 9 0 10z" fill="#f6b8c8"/><path d="M24 20c2-4 5-6 8-6" ${HL}/>`],
+['ענבים','food',`<path d="M32 17c0-6 2-9 6-11" fill="none"/><path d="M36 13c4-6 12-6 16-2-5 4-11 5-16 2z" fill="#5aa64b"/>${[[20,24],[32,24],[44,24],[26,35],[38,35],[32,46]].map(([x,y])=>`<circle cx="${x}" cy="${y}" r="7.5" fill="#8a4bb8"/>`).join('')}`],
+['עגבנייה','food',`<circle cx="32" cy="36" r="20" fill="#e2463b"/><path d="M32 18l-8-4 4 6-8 2 9 2-2 6 5-5 5 5-2-6 9-2-8-2 4-6z" fill="#5aa64b"/><path d="M18 33c1-5 4-8 8-9" ${HL}/>`],
+['מפתח','desk',`<circle cx="18" cy="32" r="11" fill="#e6b23a"/><circle cx="18" cy="32" r="4" fill="#efe8de"/><path d="M28 29h28v6h-4v6h-5v-6h-4v5h-5v-5H28z" fill="#e6b23a"/>`],
+['מספריים','desk',`<path d="M24 30L54 12M24 34l30 18" fill="none" stroke="#2a211c" stroke-width="6"/><path d="M24 30L54 12M24 34l30 18" fill="none" stroke="#cfd5dc" stroke-width="2.6"/><circle cx="16" cy="22" r="8" fill="none" stroke="#2a211c" stroke-width="8"/><circle cx="16" cy="42" r="8" fill="none" stroke="#2a211c" stroke-width="8"/><circle cx="16" cy="22" r="8" fill="none" stroke="#e2463b" stroke-width="4"/><circle cx="16" cy="42" r="8" fill="none" stroke="#e2463b" stroke-width="4"/>`],
+['עיפרון','desk',`<g transform="rotate(-45 32 32)"><rect x="10" y="26" width="34" height="12" fill="#f6c33c"/><path d="M44 26l12 6-12 6z" fill="#f2d6ad"/><path d="M52 30l4 2-4 2z" fill="#2a211c"/><rect x="3" y="26" width="7" height="12" rx="2" fill="#f29bb4"/><path d="M10 32h34" fill="none" stroke-width="1.6"/></g>`],
+['נורה','desk',`<path d="M32 6c-11 0-18 8-18 17 0 8 6 12 7 19h22c1-7 7-11 7-19 0-9-7-17-18-17z" fill="#ffe27a"/><rect x="22" y="42" width="20" height="11" rx="2" fill="#aab3bd"/><path d="M22 47h20M28 57h8" fill="none"/><path d="M26 33l3-8 3 6 3-6 3 8" fill="none" stroke-width="1.8"/>`],
+['שעון מעורר','desk',`<circle cx="16" cy="14" r="7" fill="#e2463b"/><circle cx="48" cy="14" r="7" fill="#e2463b"/><path d="M18 53l-4 6M46 53l4 6" fill="none"/><circle cx="32" cy="35" r="20" fill="#e2463b"/><circle cx="32" cy="35" r="15" fill="#fff8ee"/><path d="M32 25v10l7 5" fill="none"/>`],
+['נר','desk',`<rect x="22" y="26" width="20" height="30" rx="2" fill="#fbf2e2"/><path d="M22 32c4 2 6-2 10 0s6 4 10 0" fill="none"/><path d="M32 26v-5" fill="none"/><path d="M32 5c5 6 6 10 0 16-6-6-5-10 0-16z" fill="#f6a23c"/><path d="M32 11c2 3 2 5 0 7-2-2-2-4 0-7z" fill="#ffe27a" stroke="none"/>`],
+['משקפיים','desk',`<circle cx="18" cy="34" r="11" fill="#d6ecfa"/><circle cx="46" cy="34" r="11" fill="#d6ecfa"/><path d="M29 32c2-3 4-3 6 0M7 31L3 22M57 31l4-9" fill="none" stroke-width="3"/><path d="M12 30c1-3 3-4 5-4M40 30c1-3 3-4 5-4" ${HL}/>`],
+['טבעת','desk',`<circle cx="32" cy="40" r="14" fill="none" stroke="#2a211c" stroke-width="8"/><circle cx="32" cy="40" r="14" fill="none" stroke="#e6b23a" stroke-width="4"/><path d="M23 19l9-10 9 10-9 9z" fill="#9fe0f0"/>`],
+['ספר','desk',`<path d="M8 16c8-3 16-3 24 2v36c-8-5-16-5-24-2z" fill="#fff8ee"/><path d="M56 16c-8-3-16-3-24 2v36c8-5 16-5 24-2z" fill="#fff8ee"/><path d="M5 20v36c9-3 18-3 27 1 9-4 18-4 27-1V20" fill="none" stroke="#3f7fd6" stroke-width="3"/><path d="M14 25c4-1 8-1 12 1M14 32c4-1 8-1 12 1M38 26c4-2 8-2 12-1M38 33c4-2 8-2 12-1" fill="none" stroke-width="1.6"/>`],
+['מהדק','desk',`<path d="M24 50V18c0-11 18-11 18 0v30c0 7-11 7-11 0V22" fill="none" stroke="#2a211c" stroke-width="6"/><path d="M24 50V18c0-11 18-11 18 0v30c0 7-11 7-11 0V22" fill="none" stroke="#b6bfc9" stroke-width="2.6"/>`],
+['מגנט','desk',`<path d="M12 10h12v22c0 6 16 6 16 0V10h12v22c0 26-40 26-40 0z" fill="#e2463b"/><path d="M12 10h12v8H12zM40 10h12v8H40z" fill="#cfd5dc"/>`],
+['גרב','desk',`<path d="M22 6h18v28l10 8c6 5 2 16-6 14l-16-6c-6-2-6-8-6-12z" fill="#3f7fd6"/><path d="M22 6h18v8H22z" fill="#fff8ee"/><path d="M23 22h16M23 28h16" fill="none" stroke="#fff8ee" stroke-width="3"/>`],
+['כובע','desk',`<path d="M20 12h24v34H20z" fill="#3a3f4c"/><path d="M20 37h24v7H20z" fill="#e2463b"/><path d="M6 48c0-4 52-4 52 0s-52 4-52 0z" fill="#3a3f4c"/>`],
+['מטרייה','desk',`<path d="M32 32v20c0 6-8 6-8 1" fill="none" stroke-width="3"/><path d="M6 32C6 18 18 8 32 8s26 10 26 24c-4-4-9-4-13 0-4-4-9-4-13 0-4-4-9-4-13 0-4-4-9-4-13 0z" fill="#8a4bb8"/><path d="M32 8c-6 6-7 16-6 24M32 8c6 6 7 16 6 24" fill="none" stroke-width="1.6"/>`],
+['ספל','home',`<path d="M44 24h4c7 0 7 16 0 16h-4" fill="none" stroke-width="4.5"/><path d="M14 18h30v28c0 6-4 10-10 10H24c-6 0-10-4-10-10z" fill="#3f7fd6"/><path d="M24 4c-3 4 3 6 0 10M34 4c-3 4 3 6 0 10" fill="none" stroke-width="2"/><path d="M20 26v14" ${HL}/>`],
+['קומקום','home',`<path d="M14 34L4 25c0 10 4 17 10 17z" fill="#5aa64b"/><path d="M50 30c9 0 10 13 0 16" fill="none" stroke-width="4.5"/><path d="M14 30c0-6 8-10 18-10s18 4 18 10v14c0 8-8 12-18 12s-18-4-18-12z" fill="#5aa64b"/><path d="M24 20c0-4 4-6 8-6s8 2 8 6z" fill="#5aa64b"/><circle cx="32" cy="11" r="3" fill="#5aa64b"/><path d="M20 32c0-3 3-5 6-6" ${HL}/>`],
+['כף','home',`<path d="M28 28l24 26" fill="none" stroke="#2a211c" stroke-width="7"/><path d="M28 28l24 26" fill="none" stroke="#cfd5dc" stroke-width="3.4"/><ellipse cx="22" cy="20" rx="10" ry="14" fill="#cfd5dc" transform="rotate(-40 22 20)"/>`],
+['פטיש','home',`<g transform="rotate(40 32 32)"><rect x="29" y="20" width="7" height="38" rx="2" fill="#b5773e"/><rect x="15" y="8" width="34" height="13" rx="2" fill="#8f99a5"/></g>`],
+['דלי','home',`<path d="M14 24c0-20 36-20 36 0" fill="none"/><path d="M14 24h36l-4 30H18z" fill="#3f7fd6"/><path d="M12 22h40v6H12z" fill="#5c98e8"/>`],
+['עציץ','home',`<path d="M32 36V16" fill="none"/><path d="M32 26c-8 0-14-6-14-12 8 0 14 6 14 12zM32 22c0-8 6-14 14-14 0 8-6 14-14 14zM32 32c6 0 12-4 12-10-6 0-12 4-12 10z" fill="#5aa64b"/><path d="M18 40h28l-4 18H22z" fill="#d36f3e"/><path d="M16 35h32v7H16z" fill="#e0804e"/>`],
+['כוכב','sky',`<path d="M32 6l7.6 16 17.4 2.2-12.8 12 3.3 17.3L32 45l-15.5 8.5 3.3-17.3L7 24.2 24.4 22z" fill="#f6c33c"/>`],
+['ירח','sky',`<path d="M40 8a24 24 0 1 0 16 36A20 20 0 0 1 40 8z" fill="#f6d86a"/>`],
+['עלה','sky',`<path d="M10 54C8 30 26 10 54 10c2 26-16 44-44 44z" fill="#e8873a"/><path d="M10 54L42 22M24 40h10M30 34v-8" fill="none"/>`],
+['קקטוס','sky',`<path d="M26 40h-8c-4 0-6-3-6-6v-8c0-4 6-4 6 0v8h8zM38 34h6V24c0-4 6-4 6 0v10c0 4-3 6-6 6h-6z" fill="#5aa64b"/><path d="M26 54V18c0-8 12-8 12 0v36z" fill="#5aa64b"/><path d="M17 52h30l-3 8H20z" fill="#d36f3e"/>`],
+['חמנייה','sky',sunflower()],
+['פתית שלג','sky',`<path d="M32 6v52M9.5 19l45 26M9.5 45l45-26M26 10l6 6 6-6M26 54l6-6 6 6M8 28l9 1-3-9M56 36l-9-1 3 9M8 36l9-1-3 9M56 28l-9 1 3-9" fill="none" stroke="#3f7fd6" stroke-width="3.4"/>`],
+['דג','sky',`<path d="M48 32l10-10v20z" fill="#f08a2c"/><path d="M8 32c8-12 30-16 40 0-10 16-32 12-40 0z" fill="#f08a2c"/><circle cx="18" cy="30" r="2.5" fill="#2a211c" stroke="none"/><path d="M28 24c3 4 3 12 0 16" fill="none"/>`],
+['נוצה','sky',`<path d="M50 8C30 10 14 28 14 50c20-2 36-20 36-42z" fill="#7fc6c0"/><path d="M6 58L44 16" fill="none"/><path d="M30 30l8 2M24 38l8 2M36 22l7 1" fill="none" stroke-width="1.6"/>`],
+['קובייה','play',`<rect x="12" y="12" width="40" height="40" rx="8" fill="#fff8ee"/>${dots([[22,22],[42,22],[32,32],[22,42],[42,42]])}`],
+['כדור','play',`<circle cx="32" cy="32" r="22" fill="#fff8ee"/><path d="M32 10C20 18 18 46 32 54 14 52 6 30 18 16c4-4 9-6 14-6z" fill="#e2463b"/><path d="M32 10c12 8 14 36 0 44 18-2 26-24 14-38-4-4-9-6-14-6z" fill="#3f7fd6"/><circle cx="32" cy="32" r="22" fill="none"/>`],
+['גביע','play',`<path d="M20 14h-8c0 8 4 12 10 12M44 14h8c0 8-4 12-10 12" fill="none" stroke-width="3"/><path d="M20 10h24v14c0 8-6 14-12 14s-12-6-12-14z" fill="#e6b23a"/><path d="M28 38h8v8h-8z" fill="#e6b23a"/><path d="M19 46h26v9H19z" fill="#9a6236"/><path d="M25 15v9" ${HL}/>`],
+['תוף','play',`<path d="M40 4L30 20M52 8L36 20" fill="none" stroke-width="3"/><path d="M12 22v22c0 6 40 6 40 0V22z" fill="#e2463b"/><path d="M12 28l10 16 10-16 10 16 10-16" fill="none" stroke="#f6c33c" stroke-width="2.4"/><ellipse cx="32" cy="22" rx="20" ry="6" fill="#fbf2e2"/>`],
+['עפיפון','play',`<path d="M32 48c-4 4 4 6 0 10s4 4 2 6" fill="none"/><path d="M32 4l18 20-18 24-18-24z" fill="#f6c33c"/><path d="M32 4L14 24h18zM32 24h18L32 48z" fill="#e2463b"/><path d="M32 4v44M14 24h36" fill="none"/>`],
+['סירה','play',`<path d="M30 8v32" fill="none"/><path d="M32 10l18 26H32z" fill="#fff8ee"/><path d="M28 14L14 36h14z" fill="#e2463b"/><path d="M6 40h52l-9 14H15z" fill="#9a6236"/>`],
+['בלון','play',`<path d="M32 51c-4 4 4 6 0 11" fill="none"/><path d="M32 6c-11 0-18 9-18 19 0 12 10 20 18 22 8-2 18-10 18-22 0-10-7-19-18-19z" fill="#3f7fd6"/><path d="M29 47h6l-3 4z" fill="#3f7fd6"/><path d="M21 21c1-5 4-8 8-9" ${HL}/>`],
+['מתנה','play',`<rect x="13" y="38" width="38" height="18" fill="#e2463b"/><rect x="10" y="26" width="44" height="12" fill="#e2463b"/><path d="M28 26h8v30h-8z" fill="#f6c33c"/><path d="M32 26c-6-10-16-10-14-3 1 3 8 3 14 3zM32 26c6-10 16-10 14-3-1 3-8 3-14 3z" fill="#f6c33c"/>`]];
+const ITEMS=ART.map(([n,c,s],id)=>({n,c,s,id}));
+const ill=it=>`<svg class="ill" viewBox="0 0 64 64" aria-hidden="true"><ellipse cx="32" cy="60" rx="17" ry="3" fill="#00000018" stroke="none"/>${it.s}</svg>`;
 const MODES={missing:'מה נעלם?',recall:'מה היה על השולחן?',where:'איפה זה היה?',swap:'מה זז?'};
 const $=s=>document.querySelector(s),app=$('#app');
 
@@ -106,7 +176,7 @@ async function push(){if(!ref)return;if(writing){again=true;return}writing=true;
 (async()=>{try{if(!window.claude)return;const db=await claude.use('db'),u=await claude.use('user');if(!db||!u)return;
  const id=await u.id();if(!id)return;const r=db.doc('data/users/'+id+'/progress');const snap=await r.get();ref=r;
  const d=snap.exists?snap.data():null;
- if(d&&(d.updated||0)>S.updated){S={...S,...JSON.parse(JSON.stringify(d))};try{localStorage.setItem(KEY,JSON.stringify(S))}catch(e){}if(view==='home')home()}
+ if(d&&(d.updated||0)>S.updated){S={...S,...JSON.parse(JSON.stringify(d))};try{localStorage.setItem(KEY,JSON.stringify(S))}catch(e){}if(view==='home')home();else score()}
  else if(S.updated>0&&!snap.metadata?.fromCache&&(!d||(d.updated||0)<S.updated))push();
 }catch(e){}})();
 
@@ -130,27 +200,32 @@ function params(d){
 }
 function unlocked(d){const m=['missing'];if(d>=3)m.push('recall');if(d>=5)m.push('where');if(d>=7)m.push('swap');return m}
 
-/* ---------- game state ---------- */
+/* ---------- screens ---------- */
 let view='home',G=null,timer=0,raf=0;
-
-function chips(){const lv=S.level;$('#chips').innerHTML=`<span class="chip">🔥 רצף <b>${streakNow()}</b> ימים</span><span class="chip">שלב <b>${lv}</b></span><span class="chip">שיא <b>${S.best}</b></span>`}
+function score(){$('#score').innerHTML=`<div><b>${streakNow()}</b><span>ימים ברצף</span></div><div><b>${S.level}</b><span>שלב נוכחי</span></div><div><b>${S.best}</b><span>שיא</span></div>`}
+const byName=n=>ITEMS.find(i=>i.n===n);
 
 function home(){
- view='home';clearTimeout(timer);cancelAnimationFrame(raf);chips();
+ view='home';clearTimeout(timer);cancelAnimationFrame(raf);score();
  const done=S.hist[today()];const days=[];
  for(let i=13;i>=0;i--){const d=new Date();d.setDate(d.getDate()-i);const k=dkey(d),v=S.hist[k];days.push(`<div class="${v==null?'none':''}" title="${k}${v!=null?' · '+v+'%':''}"><span style="height:${v==null?3:Math.max(6,v)}%"></span>${'אבגדהוש'[d.getDay()]}</div>`)}
- app.innerHTML=`<div class="home">
- <div class="cards">
-  <div class="card"><h2>האתגר היומי</h2><p>${done!=null?`היום כבר שיחקת והשגת <b>${done}%</b>. אפשר לשחק שוב לאימון, התוצאה הראשונה נשמרת.`:'חמישה סבבים, כל סוג משחק פעם אחת. אותו שולחן לכל היום, שחקו כל יום כדי לשמור על הרצף.'}</p><button class="btn" id="daily">${done!=null?'עוד סיבוב אימון':'התחילו את האתגר של היום'}</button></div>
-  <div class="card"><h2>מסע השלבים</h2><p>אתם בשלב <b>${S.level}</b>. כל שלב מוסיף פריטים, מקצר זמן או מוסיף תעלול חדש. המסע לא נגמר.</p><button class="btn" id="journey">המשיכו לשלב ${S.level}</button></div>
- </div>
- <div class="card"><h2>14 הימים האחרונים</h2><div class="hist">${days.join('')}</div><p class="note">גובה העמודה הוא הציון באתגר היומי. ${S.rounds} סבבים שוחקו עד היום.</p></div>
- <div class="card"><h2>איך משחקים</h2><ul class="rules">
-  <li><b>מה נעלם?</b> הסתכלו על השולחן, מפה מכסה אותו, ומשהו נעלם. בחרו מה.</li>
-  <li><b>מה היה על השולחן?</b> השולחן מתרוקן. סמנו את כל מה שהיה עליו.</li>
-  <li><b>איפה זה היה?</b> מראים לכם פריט, ואתם מצביעים על הצלחת שבה הוא עמד. נפתח בשלב 5.</li>
-  <li><b>מה זז?</b> שני פריטים החליפו מקום. מצאו אותם. נפתח בשלב 7.</li>
- </ul><p class="note">טיפ: אמרו את שמות הפריטים בלב, או חברו מהם סיפור קצר. משלב 8 השמות כבר לא כתובים מתחת לפריטים.</p></div>
+ const r=mulberry(hash('home-'+today())),show=shuffle(ITEMS,r).slice(0,7),cells=shuffle([...Array(9).keys()],r).slice(0,7);
+ const by={};show.forEach((it,i)=>by[cells[i]]=it);
+ const mini=[...Array(9).keys()].map(c=>`<div class="cell"><span class="plate">${by[c]?ill(by[c]):''}</span></div>`).join('');
+ app.innerHTML=`<div class="hero">
+  <div class="table"><div class="board" style="grid-template-columns:repeat(3,minmax(0,1fr))">${mini}</div></div>
+  <div class="acts">
+   <div class="slip"><h2>האתגר של היום</h2><p>${done!=null?`כבר שיחקת היום וקיבלת <b>${done}%</b>. אפשר לשחק שוב לאימון. נשמרת רק התוצאה הראשונה.`:'חמישה סבבים, ארבעה סוגי משחק. אותו שולחן לכל היום. שחקו כל יום כדי לשמור על הרצף.'}</p><div><button class="btn" id="daily">${done!=null?'עוד סיבוב אימון':'לאתגר של היום'}</button></div></div>
+   <div class="slip"><h2>מסע השלבים</h2><p>שלב ${S.level}. בכל שלב יש עוד חפצים, פחות זמן או תעלול חדש, והמסע לא נגמר.</p><div><button class="btn alt" id="journey">להמשיך לשלב ${S.level}</button></div></div>
+  </div></div>
+ <div class="two" style="margin-top:16px">
+  <div class="slip"><h2>שבועיים אחרונים</h2><div class="hist">${days.join('')}</div><p class="note" style="margin-top:8px">ציון האתגר היומי בכל יום · ${S.rounds} סבבים עד היום</p></div>
+  <div class="slip"><h2>איך משחקים</h2><ul class="rules">
+   <li><span class="target">${ill(byName('תפוח'))}</span><span><b>מה נעלם?</b> מסתכלים, מפה מכסה, ומשהו נעלם.</span></li>
+   <li><span class="target">${ill(byName('ספר'))}</span><span><b>מה היה?</b> השולחן מתרוקן. מסמנים את כל מה שהיה.</span></li>
+   <li><span class="target">${ill(byName('מפתח'))}</span><span><b>איפה זה היה?</b> מצביעים על הצלחת הנכונה. נפתח בשלב 5.</span></li>
+   <li><span class="target">${ill(byName('כדור'))}</span><span><b>מה זז?</b> שני חפצים החליפו מקום. נפתח בשלב 7.</span></li>
+  </ul><p class="note" style="margin-top:10px">טיפ: אמרו את השמות בלב או חברו מהם סיפור. משלב 8 השמות כבר לא כתובים.</p></div>
  </div>`;
  $('#daily').onclick=startDaily;$('#journey').onclick=startJourney;
 }
@@ -163,17 +238,17 @@ function startDaily(){
 function startJourney(){G={kind:'journey',rng:Math.random,d:S.level,i:0,scores:[]};round()}
 
 function round(){
- view='game';chips();
+ view='game';score();window.scrollTo({top:0});
  const d=G.d,P=params(d),r=G.rng;
  const mode=G.kind==='daily'?G.modes[G.i]:(()=>{const m=unlocked(d);return m[(d-1)%m.length]})();
  const pool=shuffle(ITEMS,r).slice(0,P.count);
  const cellIdx=shuffle([...Array(P.cells).keys()],r).slice(0,P.count);
  G.R={mode,P,placed:pool.map((it,i)=>({it,cell:cellIdx[i]})),sel:new Set(),locked:false};
- const head=G.kind==='daily'?`האתגר היומי · סבב ${G.i+1} מתוך 5`:`מסע · שלב ${d}`;
- app.innerHTML=`<div class="row" style="margin:0 0 10px;justify-content:space-between"><span class="chip">${head}</span><span class="chip">${MODES[mode]}</span></div>
- <div class="table"><div class="board ${P.cols>=6?'small':''}" id="board" style="grid-template-columns:repeat(${P.cols},minmax(0,1fr))"></div><div class="cloth" id="cloth">מערבבים…</div></div>
- <div class="bar" id="bar"><i id="fill"></i></div>
- <div class="panel" id="panel"><p class="prompt">זכרו מה יש על השולחן${mode==='where'||mode==='swap'?' ואיפה כל דבר עומד':''}.</p><div class="row"><button class="btn alt" id="ready">זכרתי, כסו</button><button class="btn alt" id="quit">ליציאה</button></div></div>`;
+ const head=G.kind==='daily'?`האתגר של היום · סבב <b>${G.i+1}</b> מתוך 5`:`מסע השלבים · שלב <b>${d}</b>`;
+ app.innerHTML=`<div class="meta"><span>${head}</span><span>${MODES[mode]} · ${P.count} חפצים</span></div>
+ <div class="table"><div class="board" id="board" style="grid-template-columns:repeat(${P.cols},minmax(0,1fr))"></div><div class="cloth" id="cloth">רגע…</div></div>
+ <div class="bar"><i id="fill"></i></div>
+ <div class="slip" id="panel"><p class="prompt">זכרו מה יש על השולחן${mode==='where'||mode==='swap'?' ואיפה כל דבר עומד':''}.</p><div class="row"><button class="btn" id="ready">זכרתי, לכסות</button><button class="btn alt" id="quit">יציאה</button></div></div>`;
  draw(G.R.placed,{names:P.names});
  $('#ready').onclick=cover;$('#quit').onclick=home;
  const t0=performance.now(),T=P.time*1000,f=$('#fill');
@@ -184,17 +259,17 @@ function round(){
 function draw(list,o={}){
  const P=G.R.P,by={};for(const p of list)by[p.cell]=p;
  $('#board').innerHTML=[...Array(P.cells).keys()].map(c=>{const p=by[c];const cls=(o.cls&&o.cls[c])||'';
-  return `<button class="cell ${o.tap?'tap':''} ${cls}" data-c="${c}" ${o.tap?'':'tabindex="-1"'} aria-label="${p?p.it.n:'צלחת ריקה'}"><span class="plate">${p?`<span class="em">${p.it.e}</span>${o.names?`<span class="nm">${p.it.n}</span>`:''}`:''}</span></button>`}).join('');
+  return `<button class="cell ${o.tap?'tap':''} ${cls}" data-c="${c}" ${o.tap?'':'tabindex="-1"'} aria-label="${p?p.it.n:'צלחת ריקה'}"><span class="plate ${p&&o.names?'has-nm':''}">${p?ill(p.it)+(o.names?`<span class="nm">${p.it.n}</span>`:''):''}</span></button>`}).join('');
  if(o.tap)for(const b of document.querySelectorAll('.cell'))b.onclick=()=>o.tap(+b.dataset.c,b);
 }
 
 function cover(){
  if(G.R.covered)return;G.R.covered=true;clearTimeout(timer);cancelAnimationFrame(raf);$('#fill').style.width='0';
  $('#cloth').classList.add('on');$('#panel').innerHTML='<p class="prompt">…</p>';
- setTimeout(()=>{setup();$('#cloth').classList.remove('on')},800);
+ setTimeout(()=>{setup();$('#cloth').classList.remove('on')},850);
 }
 
-function opts(list){return `<div class="opts" id="opts">${list.map(it=>`<button class="opt" data-id="${it.id}"><span class="em">${it.e}</span><span class="nm">${it.n}</span></button>`).join('')}</div>`}
+function opts(list){return `<div class="opts">${list.map(it=>`<button class="opt" data-id="${it.id}">${ill(it)}<span class="nm">${it.n}</span></button>`).join('')}</div>`}
 function absent(n,R){
  const on=new Set(R.placed.map(p=>p.it.id)),cats=new Set(R.placed.map(p=>p.it.c));
  let pool=shuffle(ITEMS.filter(i=>!on.has(i.id)),G.rng);
@@ -215,12 +290,12 @@ function setup(){
   draw(rest,{names:P.names});
   const extra=Math.min(3+Math.floor(G.d/3),10),fromBoard=shuffle(rest,r).slice(0,Math.floor(extra/2)).map(p=>p.it);
   const list=shuffle([...gone.map(g=>g.it),...fromBoard,...absent(extra-fromBoard.length,R)],r);
-  pn.innerHTML=`<p class="prompt">${P.k>1?`נעלמו ${P.k} פריטים. מה הם?`:'פריט אחד נעלם. מה הוא?'}</p>${opts(list)}<div class="row"><button class="btn" id="check" disabled>בדיקה</button></div>`;
+  pn.innerHTML=`<p class="prompt">${P.k>1?`נעלמו ${P.k} חפצים. מה הם?`:'חפץ אחד נעלם. מה הוא?'}</p>${opts(list)}<div class="row"><button class="btn" id="check" disabled>בדיקה</button></div>`;
   bindOpts(P.k);$('#check').onclick=checkMissing;
  }else if(R.mode==='recall'){
   draw([],{});
   const list=shuffle([...R.placed.map(p=>p.it),...absent(Math.min(P.count,3+Math.floor(G.d/4)),R)],r);
-  pn.innerHTML=`<p class="prompt">השולחן ריק. סמנו את כל ${P.count} הפריטים שהיו עליו.</p>${opts(list)}<div class="row"><button class="btn" id="check" disabled>בדיקה</button><span class="note" id="cnt"></span></div>`;
+  pn.innerHTML=`<p class="prompt">השולחן ריק. סמנו את כל ${P.count} החפצים שהיו עליו.</p>${opts(list)}<div class="row"><button class="btn" id="check" disabled>בדיקה</button></div>`;
   bindOpts(0);$('#check').onclick=checkRecall;
  }else if(R.mode==='where'){
   R.ask=shuffle(R.placed,r).slice(0,Math.min(3,P.count));R.q=0;R.hits=0;askWhere();
@@ -232,7 +307,7 @@ function setup(){
   const need=pairs*2;
   const tap=(c,b)=>{if(R.locked||!R.after.some(p=>p.cell===c))return;const s=R.sel;if(s.has(c)){s.delete(c);b.classList.remove('sel')}else if(s.size<need){s.add(c);b.classList.add('sel')}$('#check').disabled=s.size!==need};
   draw(R.after,{names:P.names,tap});
-  pn.innerHTML=`<p class="prompt">${pairs>1?'שני זוגות':'שני פריטים'} החליפו מקום. הקישו על ${need} הפריטים שזזו.</p><div class="row"><button class="btn" id="check" disabled>בדיקה</button></div>`;
+  pn.innerHTML=`<p class="prompt">${pairs>1?'שני זוגות':'שני חפצים'} החליפו מקום. הקישו על ${need} החפצים שזזו.</p><div class="row"><button class="btn" id="check" disabled>בדיקה</button></div>`;
   $('#check').onclick=checkSwap;
  }
 }
@@ -240,9 +315,9 @@ function setup(){
 function askWhere(){
  const R=G.R,t=R.ask[R.q];
  draw([],{tap:(c,b)=>{if(R.locked)return;R.locked=true;const ok=c===t.cell;if(ok)R.hits++;
-  b.classList.add(ok?'ok':'bad');const right=document.querySelector(`.cell[data-c="${t.cell}"]`);right.classList.add('was');right.querySelector('.plate').innerHTML=`<span class="em">${t.it.e}</span>`;
-  setTimeout(()=>{R.locked=false;R.q++;if(R.q<R.ask.length)askWhere();else finish(Math.round(R.hits/R.ask.length*100),R.hits/R.ask.length>=.66,`מצאתם ${R.hits} מתוך ${R.ask.length} מקומות.`)},900)}});
- $('#panel').innerHTML=`<p class="prompt">איפה עמד <span class="target">${t.it.e}</span> ${t.it.n}? <span class="note">(${R.q+1} מתוך ${R.ask.length})</span></p>`;
+  b.classList.add(ok?'ok':'bad');const right=document.querySelector(`.cell[data-c="${t.cell}"]`);right.classList.add('was');right.querySelector('.plate').innerHTML=ill(t.it);
+  setTimeout(()=>{R.locked=false;R.q++;if(R.q<R.ask.length)askWhere();else finish(Math.round(R.hits/R.ask.length*100),R.hits/R.ask.length>=.66,`מצאתם ${R.hits} מתוך ${R.ask.length} מקומות.`)},950)}});
+ $('#panel').innerHTML=`<p class="prompt"><span class="target">${ill(t.it)}</span>איפה עמד ה${t.it.n}? <span class="note">${R.q+1} מתוך ${R.ask.length}</span></p>`;
 }
 
 function markOpts(correct){
@@ -252,32 +327,30 @@ function markOpts(correct){
 function checkMissing(){
  const R=G.R;R.locked=true;const ids=new Set(R.gone.map(g=>g.it.id));let hit=0;for(const id of R.sel)if(ids.has(id))hit++;
  markOpts(ids);const cls={};for(const g of R.gone)cls[g.cell]='was';draw(R.placed,{names:true,cls});
- finish(Math.round(hit/R.gone.length*100),hit===R.gone.length,hit===R.gone.length?'בדיוק! הפריטים המסומנים על השולחן הם אלה שנעלמו.':`נעלמו: ${R.gone.map(g=>g.it.n).join(', ')}.`);
+ finish(Math.round(hit/R.gone.length*100),hit===R.gone.length,hit===R.gone.length?'הצלחות המסומנות הן אלה שהתרוקנו.':`נעלמו: ${R.gone.map(g=>g.it.n).join(', ')}.`);
 }
 function checkRecall(){
  const R=G.R;R.locked=true;const ids=new Set(R.placed.map(p=>p.it.id));let hit=0,wrong=0;for(const id of R.sel)ids.has(id)?hit++:wrong++;
  markOpts(ids);draw(R.placed,{names:true});
  const sc=Math.max(0,(hit-wrong)/R.P.count);
- finish(Math.round(sc*100),sc>=.8,`זכרתם ${hit} מתוך ${R.P.count}${wrong?`, ו־${wrong} ${wrong>1?'פריטים לא היו':'פריט לא היה'} על השולחן`:''}.`);
+ finish(Math.round(sc*100),sc>=.8,`זכרתם ${hit} מתוך ${R.P.count}${wrong?`, וסימנתם ${wrong} שלא היו`:''}.`);
 }
 function checkSwap(){
  const R=G.R;R.locked=true;let hit=0;const cls={};
  for(const c of R.sel){const ok=R.moved.has(c);if(ok)hit++;cls[c]=ok?'ok':'bad'}
  for(const c of R.moved)if(!R.sel.has(c))cls[c]=(cls[c]||'')+' was';
  draw(R.after,{names:true,cls});
- finish(Math.round(hit/R.moved.size*100),hit===R.moved.size,hit===R.moved.size?'עין חדה! מצאתם את מה שזז.':'הפריטים המסומנים בירוק הם אלה שהחליפו מקום.');
+ finish(Math.round(hit/R.moved.size*100),hit===R.moved.size,hit===R.moved.size?'עין חדה.':'המסומנים בירוק הם אלה שהחליפו מקום.');
 }
 
 function finish(pct,ok,text){
  G.scores.push(pct);S.rounds++;
  const pn=$('#panel');const old=pn.querySelector('#check');if(old)old.closest('.row').remove();
- let next='',msg=ok?'מצוין!':'כמעט!';
- if(G.kind==='journey'){
-  if(ok){S.level++;S.best=Math.max(S.best,S.level);next=`לשלב ${S.level}`}else next='לנסות שוב';
-  G.d=S.level;
- }else next=G.i<4?'לסבב הבא':'לתוצאה של היום';
- save();chips();
- pn.insertAdjacentHTML('beforeend',`<div class="row"><span class="msg ${ok?'good':'poor'}">${msg}</span><span>${text}</span></div><div class="row"><button class="btn" id="next">${next}</button><button class="btn alt" id="quit">למסך הבית</button></div>`);
+ let next;
+ if(G.kind==='journey'){if(ok){S.level++;S.best=Math.max(S.best,S.level);next=`לשלב ${S.level}`}else next='עוד ניסיון';G.d=S.level}
+ else next=G.i<4?'לסבב הבא':'לתוצאה';
+ save();score();
+ pn.insertAdjacentHTML('beforeend',`<div class="row"><span class="msg ${ok?'good':'poor'}">${ok?'נכון!':'כמעט.'}</span><span>${text}</span></div><div class="row"><button class="btn" id="next">${next}</button><button class="btn alt" id="quit">לדף הבית</button></div>`);
  $('#next').onclick=()=>{if(G.kind==='daily'){G.i++;if(G.i<5)round();else dailyDone()}else round()};
  $('#quit').onclick=home;$('#next').focus({preventScroll:true});
 }
@@ -286,12 +359,11 @@ function dailyDone(){
  const avg=Math.round(G.scores.reduce((a,b)=>a+b,0)/G.scores.length);
  if(G.first){const t=today();if(S.lastDaily!==t){S.streak=S.lastDaily===yesterday()?S.streak+1:1;S.lastDaily=t}S.hist[t]=avg;
   const keys=Object.keys(S.hist).sort();while(keys.length>60)delete S.hist[keys.shift()];save()}
- chips();
- const line=avg>=90?'זיכרון של פיל. נתראה מחר!':avg>=70?'יום טוב לזיכרון. מחר מנסים להשתפר.':'כל יום של אימון עושה את ההבדל. נתראה מחר.';
- app.innerHTML=`<div class="card" style="text-align:center;justify-items:center;padding:36px 20px"><h2>האתגר של היום הושלם</h2>
- <div style="font:clamp(56px,12vw,96px)/1 'Secular One',sans-serif;color:var(--red)">${avg}%</div>
- <p>${line}</p><p>רצף: <b>${streakNow()}</b> ימים ברציפות${G.first?'':' · זה היה סיבוב אימון, הציון של היום לא השתנה'}</p>
- <div class="row" style="justify-content:center"><button class="btn" id="j">להמשיך במסע השלבים</button><button class="btn alt" id="h">למסך הבית</button></div></div>`;
+ score();
+ const line=avg>=90?'זיכרון מצוין. נתראה מחר.':avg>=70?'יום טוב. מחר ננסה להשתפר.':'כל יום של אימון עוזר. נתראה מחר.';
+ app.innerHTML=`<div class="slip" style="text-align:center;display:grid;justify-items:center;gap:10px;padding:40px 20px"><h2>האתגר של היום הסתיים</h2>
+ <div class="big">${avg}%</div><p>${line}</p><p>${streakNow()} ימים ברצף${G.first?'':' · זה היה סיבוב אימון, הציון של היום לא השתנה'}</p>
+ <div class="row" style="justify-content:center"><button class="btn" id="j">למסע השלבים</button><button class="btn alt" id="h">לדף הבית</button></div></div>`;
  $('#j').onclick=startJourney;$('#h').onclick=home;
 }
 
