@@ -1,0 +1,302 @@
+<!DOCTYPE html>
+<html lang="he" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>מה נעלם מהשולחן</title>
+<meta name="claude:search" content="משחק זיכרון יומי בעברית: פריטים מונחים על מפת שולחן משובצת, אחרי כמה שניות מפה מכסה אותם ומשהו משתנה. השחקן מנחש מה נעלם, מה היה, איפה עמד כל פריט ומה זז. כולל אתגר יומי, רצף ימים ומסע שלבים שלא נגמר, בדומה למשחק קים.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Rubik:wght@400;600;800&family=Secular+One&display=swap" rel="stylesheet">
+<style>
+/* VOICE: playful and warm, a kitchen-table game, never childish
+   IDEA: Kim's game on a picnic tablecloth: a tray of things, a cloth thrown over, something gone
+   PICTURE: the board itself, a red gingham cloth with plates holding the items, a cloth sliding over it
+   COLOUR and TYPE: tomato gingham on white, deep ink, cobalt buttons; Secular One titles, Rubik body
+   LAYOUT: modest title row, board as the hero, prompt and answer chips under it, stats on home */
+:root{color-scheme:light dark;--bg:light-dark(#fffaf6,#1b1416);--ink:light-dark(#1d2230,#f6ece8);--mute:light-dark(#5d6170,#bfb1ad);
+--red:light-dark(#d6423a,#b8453d);--cloth:light-dark(#fff,#2a1d1f);--stripe:light-dark(#d6423a2e,#d6423a40);--plate:light-dark(#fff,#3a2b2d);
+--blue:light-dark(#2457c5,#7ea3ff);--btnink:light-dark(#fff,#0f1630);--ok:light-dark(#1d8a4e,#5fd394);--bad:light-dark(#c62f2f,#ff7b7b);--card:light-dark(#fff,#251b1d);--line:light-dark(#e9dcd6,#40302f)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Rubik,system-ui,sans-serif;overflow-x:clip}
+h1,h2{font-family:"Secular One",Rubik,sans-serif;font-weight:400;line-height:1.05;text-wrap:balance;margin:0}
+h1{font-size:clamp(32px,6vw,48px)}h2{font-size:clamp(24px,4vw,32px)}
+.wrap{max-width:980px;margin:0 auto;padding:clamp(16px,3vw,32px) max(4vw,14px) 48px}
+.top{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;margin-bottom:16px}
+.chips{display:flex;flex-wrap:wrap;gap:8px}
+.chip{background:var(--card);border:1px solid var(--line);border-radius:999px;padding:6px 14px;font-weight:600;white-space:nowrap}
+.chip b{color:var(--red);font-size:18px}
+.table{position:relative;border-radius:22px;padding:clamp(10px,2.5vw,22px);overflow:hidden;background:
+repeating-linear-gradient(0deg,var(--stripe) 0 22px,transparent 22px 44px),repeating-linear-gradient(90deg,var(--stripe) 0 22px,transparent 22px 44px),var(--cloth);
+box-shadow:0 18px 40px -18px #0006,inset 0 0 0 6px var(--red)}
+.board{display:grid;gap:clamp(6px,1.6vw,14px)}
+.cell{aspect-ratio:1;display:grid;place-items:center;border-radius:50%;position:relative;border:0;padding:0;background:none;font:inherit;color:inherit}
+.plate{width:100%;height:100%;border-radius:50%;background:radial-gradient(circle at 50% 45%,var(--plate) 55%,color-mix(in srgb,var(--plate) 80%,#000) 72%,var(--plate) 74%);
+box-shadow:0 4px 8px -3px #0005;display:grid;place-items:center;align-content:center;transition:transform .15s}
+.em{font-size:clamp(30px,9vw,56px);line-height:1}
+.board.small .em{font-size:clamp(20px,5vw,40px)}
+.nm{font-size:13px;font-weight:600;color:var(--mute);line-height:1.1;text-align:center;max-width:90%}
+.cell.tap{cursor:pointer}.cell.tap:hover .plate{transform:scale(1.06)}
+.cell.sel .plate{box-shadow:0 0 0 4px var(--blue)}
+.cell.ok .plate{box-shadow:0 0 0 4px var(--ok)}.cell.bad .plate{box-shadow:0 0 0 4px var(--bad)}
+.cell.was .plate{box-shadow:0 0 0 4px var(--ok);outline:3px dashed var(--ok);outline-offset:4px}
+.cloth{position:absolute;inset:0;background:repeating-linear-gradient(0deg,#ffffff38 0 22px,transparent 22px 44px),repeating-linear-gradient(90deg,#ffffff38 0 22px,transparent 22px 44px),var(--red);
+transform:translateY(-102%);transition:transform .55s cubic-bezier(.6,.05,.3,1);display:grid;place-items:center;color:#fff;font:28px "Secular One",sans-serif}
+.cloth.on{transform:none}
+@media(prefers-reduced-motion:reduce){.cloth,.plate{transition:none}}
+.bar{height:8px;border-radius:9px;background:var(--line);overflow:hidden;margin:12px 0 4px}.bar i{display:block;height:100%;background:var(--red);width:100%}
+.panel{margin-top:16px}
+.prompt{font-size:20px;font-weight:600;margin:0 0 10px;display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.target{font-size:44px;background:var(--card);border:1px solid var(--line);border-radius:16px;padding:4px 14px}
+.opts{display:grid;grid-template-columns:repeat(auto-fill,minmax(96px,1fr));gap:8px}
+.opt{min-height:44px;border:2px solid var(--line);background:var(--card);color:var(--ink);border-radius:14px;padding:8px 4px;font:inherit;cursor:pointer;display:grid;justify-items:center;gap:2px}
+.opt .em{font-size:30px}.opt .nm{font-size:13px}
+.opt.sel{border-color:var(--blue);box-shadow:0 0 0 2px var(--blue)}
+.opt.ok{border-color:var(--ok);background:color-mix(in srgb,var(--ok) 16%,var(--card))}
+.opt.bad{border-color:var(--bad);background:color-mix(in srgb,var(--bad) 16%,var(--card))}
+.opt.miss{border-style:dashed;border-color:var(--ok)}
+.btn{min-height:48px;border:0;border-radius:14px;background:var(--blue);color:var(--btnink);font:600 17px Rubik,sans-serif;padding:10px 22px;cursor:pointer}
+.btn.alt{background:var(--card);color:var(--ink);border:2px solid var(--line)}
+.btn:disabled{opacity:.45;cursor:default}
+button:focus-visible{outline:3px solid var(--blue);outline-offset:3px}
+.row{display:flex;flex-wrap:wrap;gap:10px;margin-top:14px;align-items:center}
+.msg{font-size:18px;font-weight:600}.msg.good{color:var(--ok)}.msg.poor{color:var(--bad)}
+.home{display:grid;gap:18px}
+.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr));gap:14px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:20px;padding:20px;display:grid;gap:10px;align-content:start}
+.card p{margin:0;color:var(--mute)}
+.hist{display:grid;grid-template-columns:repeat(14,minmax(0,1fr));gap:4px;align-items:end;height:90px}
+.hist div{display:grid;grid-template-rows:1fr auto;height:100%;gap:3px;text-align:center;font-size:13px;color:var(--mute)}
+.hist span{align-self:end;background:var(--red);border-radius:5px 5px 2px 2px;min-height:3px}
+.hist .none span{background:var(--line)}
+.rules{color:var(--mute);margin:0;padding-inline-start:20px}
+.note{font-size:13px;color:var(--mute)}
+@media(max-width:600px){.opts{grid-template-columns:repeat(auto-fill,minmax(78px,1fr))}.nm{font-size:13px}.board .nm{display:none}}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="top"><h1 id="ttl">מה נעלם מהשולחן?</h1><div class="chips" id="chips"></div></div>
+  <div id="app"><p>טוען…</p></div>
+</div>
+<script>
+{
+const RAW={
+fruit:"🍎תפוח|🍌בננה|🍇ענבים|🍓תות|🍉אבטיח|🍐אגס|🍒דובדבן|🍍אננס|🥝קיווי|🍋לימון|🍑אפרסק|🥥קוקוס",
+veg:"🥕גזר|🌽תירס|🥦ברוקולי|🍆חציל|🥒מלפפון|🍅עגבנייה|🧅בצל|🥔תפוח אדמה|🌶️פלפל חריף|🍄פטרייה",
+food:"🍕פיצה|🍔המבורגר|🥐קרואסון|🧀גבינה|🥚ביצה|🍩דונאט|🍪עוגייה|🍰עוגה|🍦גלידה|🥨בייגלה|🍿פופקורן|🥞פנקייק",
+animal:"🐶כלב|🐱חתול|🐭עכבר|🐰ארנב|🦊שועל|🐻דוב|🐼פנדה|🐸צפרדע|🐵קוף|🦁אריה|🐯נמר|🐮פרה|🐷חזיר|🐔תרנגולת|🐧פינגווין|🦉ינשוף|🐢צב|🐙תמנון|🦋פרפר|🐝דבורה",
+thing:"⏰שעון מעורר|🔑מפתח|✂️מספריים|📎מהדק|🖊️עט|📚ספרים|💡נורה|🔦פנס|🧲מגנט|🪑כיסא|🕯️נר|🧸דובי|🎈בלון|🎁מתנה|👓משקפיים|☂️מטרייה|🧦גרביים|👟נעל|🎩כובע|💍טבעת",
+ride:"🚗מכונית|🚌אוטובוס|🚲אופניים|✈️מטוס|🚀טיל|⛵סירה|🚂רכבת|🚁מסוק|🛴קורקינט|🚜טרקטור",
+play:"🎸גיטרה|🥁תוף|🎺חצוצרה|🎻כינור|🎹פסנתר|⚽כדורגל|🏀כדורסל|🎾טניס|🏆גביע|🎲קובייה",
+nature:"🌻חמנייה|🌵קקטוס|🌲עץ אשוח|🍁עלה|🌙ירח|⭐כוכב|🌈קשת|❄️פתית שלג|🔥אש|🌊גל",
+home:"🔨פטיש|🔧מפתח ברגים|🪣דלי|🧹מטאטא|🧽ספוג|🪴עציץ|☕קפה|🍵תה|🥄כפית|🍴סכו״ם"};
+const ITEMS=[];
+for(const c in RAW)for(const s of RAW[c].split('|')){const m=s.match(/^([^֐-׿]+)(.+)$/);ITEMS.push({e:m[1],n:m[2],c,id:ITEMS.length})}
+const MODES={missing:'מה נעלם?',recall:'מה היה על השולחן?',where:'איפה זה היה?',swap:'מה זז?'};
+const $=s=>document.querySelector(s),app=$('#app');
+
+/* ---------- saved progress ---------- */
+const KEY='mah-neelam-v1';
+let S={level:1,best:1,streak:0,lastDaily:null,hist:{},rounds:0,updated:0};
+try{const j=JSON.parse(localStorage.getItem(KEY)||'null');if(j)S={...S,...j}}catch(e){}
+let ref=null,writing=false,again=false;
+function save(){S.updated=Date.now();try{localStorage.setItem(KEY,JSON.stringify(S))}catch(e){}push()}
+async function push(){if(!ref)return;if(writing){again=true;return}writing=true;try{await ref.set(JSON.parse(JSON.stringify(S)))}catch(e){}writing=false;if(again){again=false;push()}}
+(async()=>{try{if(!window.claude)return;const db=await claude.use('db'),u=await claude.use('user');if(!db||!u)return;
+ const id=await u.id();if(!id)return;const r=db.doc('data/users/'+id+'/progress');const snap=await r.get();ref=r;
+ const d=snap.exists?snap.data():null;
+ if(d&&(d.updated||0)>S.updated){S={...S,...JSON.parse(JSON.stringify(d))};try{localStorage.setItem(KEY,JSON.stringify(S))}catch(e){}if(view==='home')home()}
+ else if(S.updated>0&&!snap.metadata?.fromCache&&(!d||(d.updated||0)<S.updated))push();
+}catch(e){}})();
+
+/* ---------- helpers ---------- */
+const pad=n=>String(n).padStart(2,'0');
+const dkey=d=>d.getFullYear()+'-'+pad(d.getMonth()+1)+'-'+pad(d.getDate());
+const today=()=>dkey(new Date());
+const yesterday=()=>{const d=new Date();d.setDate(d.getDate()-1);return dkey(d)};
+function mulberry(a){return()=>{a|=0;a=a+0x6D2B79F5|0;let t=Math.imul(a^a>>>15,1|a);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296}}
+const hash=s=>{let h=2166136261;for(const ch of s)h=Math.imul(h^ch.codePointAt(0),16777619);return h>>>0};
+const shuffle=(a,r)=>{a=a.slice();for(let i=a.length-1;i>0;i--){const j=Math.floor(r()*(i+1));[a[i],a[j]]=[a[j],a[i]]}return a};
+const streakNow=()=>(S.lastDaily===today()||S.lastDaily===yesterday())?S.streak:0;
+
+function params(d){
+ const count=Math.min(3+Math.floor((d-1)*0.6),24);
+ const time=Math.max(1.5+count*0.55,Math.min(20,3+count*1.1-d*0.08));
+ const k=Math.min(1+Math.floor((d-1)/6),Math.max(1,Math.floor(count/3)));
+ const cells=Math.max(count+1,Math.ceil(count*1.4));
+ const cols=Math.min(6,Math.max(3,Math.ceil(Math.sqrt(cells*1.3))));
+ return{count,time,k,cols,cells:Math.ceil(cells/cols)*cols,names:d<8,similar:d>=10}
+}
+function unlocked(d){const m=['missing'];if(d>=3)m.push('recall');if(d>=5)m.push('where');if(d>=7)m.push('swap');return m}
+
+/* ---------- game state ---------- */
+let view='home',G=null,timer=0,raf=0;
+
+function chips(){const lv=S.level;$('#chips').innerHTML=`<span class="chip">🔥 רצף <b>${streakNow()}</b> ימים</span><span class="chip">שלב <b>${lv}</b></span><span class="chip">שיא <b>${S.best}</b></span>`}
+
+function home(){
+ view='home';clearTimeout(timer);cancelAnimationFrame(raf);chips();
+ const done=S.hist[today()];const days=[];
+ for(let i=13;i>=0;i--){const d=new Date();d.setDate(d.getDate()-i);const k=dkey(d),v=S.hist[k];days.push(`<div class="${v==null?'none':''}" title="${k}${v!=null?' · '+v+'%':''}"><span style="height:${v==null?3:Math.max(6,v)}%"></span>${'אבגדהוש'[d.getDay()]}</div>`)}
+ app.innerHTML=`<div class="home">
+ <div class="cards">
+  <div class="card"><h2>האתגר היומי</h2><p>${done!=null?`היום כבר שיחקת והשגת <b>${done}%</b>. אפשר לשחק שוב לאימון, התוצאה הראשונה נשמרת.`:'חמישה סבבים, כל סוג משחק פעם אחת. אותו שולחן לכל היום, שחקו כל יום כדי לשמור על הרצף.'}</p><button class="btn" id="daily">${done!=null?'עוד סיבוב אימון':'התחילו את האתגר של היום'}</button></div>
+  <div class="card"><h2>מסע השלבים</h2><p>אתם בשלב <b>${S.level}</b>. כל שלב מוסיף פריטים, מקצר זמן או מוסיף תעלול חדש. המסע לא נגמר.</p><button class="btn" id="journey">המשיכו לשלב ${S.level}</button></div>
+ </div>
+ <div class="card"><h2>14 הימים האחרונים</h2><div class="hist">${days.join('')}</div><p class="note">גובה העמודה הוא הציון באתגר היומי. ${S.rounds} סבבים שוחקו עד היום.</p></div>
+ <div class="card"><h2>איך משחקים</h2><ul class="rules">
+  <li><b>מה נעלם?</b> הסתכלו על השולחן, מפה מכסה אותו, ומשהו נעלם. בחרו מה.</li>
+  <li><b>מה היה על השולחן?</b> השולחן מתרוקן. סמנו את כל מה שהיה עליו.</li>
+  <li><b>איפה זה היה?</b> מראים לכם פריט, ואתם מצביעים על הצלחת שבה הוא עמד. נפתח בשלב 5.</li>
+  <li><b>מה זז?</b> שני פריטים החליפו מקום. מצאו אותם. נפתח בשלב 7.</li>
+ </ul><p class="note">טיפ: אמרו את שמות הפריטים בלב, או חברו מהם סיפור קצר. משלב 8 השמות כבר לא כתובים מתחת לפריטים.</p></div>
+ </div>`;
+ $('#daily').onclick=startDaily;$('#journey').onclick=startJourney;
+}
+
+function startDaily(){
+ const seed=hash('daily-'+today());const d=Math.max(2,S.level);
+ G={kind:'daily',rng:mulberry(seed),d,modes:['missing','recall','where','swap','missing'],i:0,scores:[],first:S.hist[today()]==null};
+ round();
+}
+function startJourney(){G={kind:'journey',rng:Math.random,d:S.level,i:0,scores:[]};round()}
+
+function round(){
+ view='game';chips();
+ const d=G.d,P=params(d),r=G.rng;
+ const mode=G.kind==='daily'?G.modes[G.i]:(()=>{const m=unlocked(d);return m[(d-1)%m.length]})();
+ const pool=shuffle(ITEMS,r).slice(0,P.count);
+ const cellIdx=shuffle([...Array(P.cells).keys()],r).slice(0,P.count);
+ G.R={mode,P,placed:pool.map((it,i)=>({it,cell:cellIdx[i]})),sel:new Set(),locked:false};
+ const head=G.kind==='daily'?`האתגר היומי · סבב ${G.i+1} מתוך 5`:`מסע · שלב ${d}`;
+ app.innerHTML=`<div class="row" style="margin:0 0 10px;justify-content:space-between"><span class="chip">${head}</span><span class="chip">${MODES[mode]}</span></div>
+ <div class="table"><div class="board ${P.cols>=6?'small':''}" id="board" style="grid-template-columns:repeat(${P.cols},minmax(0,1fr))"></div><div class="cloth" id="cloth">מערבבים…</div></div>
+ <div class="bar" id="bar"><i id="fill"></i></div>
+ <div class="panel" id="panel"><p class="prompt">זכרו מה יש על השולחן${mode==='where'||mode==='swap'?' ואיפה כל דבר עומד':''}.</p><div class="row"><button class="btn alt" id="ready">זכרתי, כסו</button><button class="btn alt" id="quit">ליציאה</button></div></div>`;
+ draw(G.R.placed,{names:P.names});
+ $('#ready').onclick=cover;$('#quit').onclick=home;
+ const t0=performance.now(),T=P.time*1000,f=$('#fill');
+ const tick=now=>{const p=1-(now-t0)/T;f.style.width=Math.max(0,p*100)+'%';if(p>0)raf=requestAnimationFrame(tick)};raf=requestAnimationFrame(tick);
+ timer=setTimeout(cover,T);
+}
+
+function draw(list,o={}){
+ const P=G.R.P,by={};for(const p of list)by[p.cell]=p;
+ $('#board').innerHTML=[...Array(P.cells).keys()].map(c=>{const p=by[c];const cls=(o.cls&&o.cls[c])||'';
+  return `<button class="cell ${o.tap?'tap':''} ${cls}" data-c="${c}" ${o.tap?'':'tabindex="-1"'} aria-label="${p?p.it.n:'צלחת ריקה'}"><span class="plate">${p?`<span class="em">${p.it.e}</span>${o.names?`<span class="nm">${p.it.n}</span>`:''}`:''}</span></button>`}).join('');
+ if(o.tap)for(const b of document.querySelectorAll('.cell'))b.onclick=()=>o.tap(+b.dataset.c,b);
+}
+
+function cover(){
+ if(G.R.covered)return;G.R.covered=true;clearTimeout(timer);cancelAnimationFrame(raf);$('#fill').style.width='0';
+ $('#cloth').classList.add('on');$('#panel').innerHTML='<p class="prompt">…</p>';
+ setTimeout(()=>{setup();$('#cloth').classList.remove('on')},800);
+}
+
+function opts(list){return `<div class="opts" id="opts">${list.map(it=>`<button class="opt" data-id="${it.id}"><span class="em">${it.e}</span><span class="nm">${it.n}</span></button>`).join('')}</div>`}
+function absent(n,R){
+ const on=new Set(R.placed.map(p=>p.it.id)),cats=new Set(R.placed.map(p=>p.it.c));
+ let pool=shuffle(ITEMS.filter(i=>!on.has(i.id)),G.rng);
+ if(R.P.similar)pool.sort((a,b)=>cats.has(b.c)-cats.has(a.c));
+ return pool.slice(0,n);
+}
+function bindOpts(max){
+ for(const b of document.querySelectorAll('.opt'))b.onclick=()=>{if(G.R.locked)return;const id=+b.dataset.id,s=G.R.sel;
+  if(s.has(id)){s.delete(id);b.classList.remove('sel')}else{if(max&&s.size>=max)return;s.add(id);b.classList.add('sel')}
+  $('#check').disabled=max?s.size!==max:s.size===0};
+}
+
+function setup(){
+ const R=G.R,P=R.P,r=G.rng,pn=$('#panel');
+ if(R.mode==='missing'){
+  const gone=shuffle(R.placed,r).slice(0,P.k);R.gone=gone;const goneIds=new Set(gone.map(g=>g.it.id));
+  const rest=R.placed.filter(p=>!goneIds.has(p.it.id));
+  draw(rest,{names:P.names});
+  const extra=Math.min(3+Math.floor(G.d/3),10),fromBoard=shuffle(rest,r).slice(0,Math.floor(extra/2)).map(p=>p.it);
+  const list=shuffle([...gone.map(g=>g.it),...fromBoard,...absent(extra-fromBoard.length,R)],r);
+  pn.innerHTML=`<p class="prompt">${P.k>1?`נעלמו ${P.k} פריטים. מה הם?`:'פריט אחד נעלם. מה הוא?'}</p>${opts(list)}<div class="row"><button class="btn" id="check" disabled>בדיקה</button></div>`;
+  bindOpts(P.k);$('#check').onclick=checkMissing;
+ }else if(R.mode==='recall'){
+  draw([],{});
+  const list=shuffle([...R.placed.map(p=>p.it),...absent(Math.min(P.count,3+Math.floor(G.d/4)),R)],r);
+  pn.innerHTML=`<p class="prompt">השולחן ריק. סמנו את כל ${P.count} הפריטים שהיו עליו.</p>${opts(list)}<div class="row"><button class="btn" id="check" disabled>בדיקה</button><span class="note" id="cnt"></span></div>`;
+  bindOpts(0);$('#check').onclick=checkRecall;
+ }else if(R.mode==='where'){
+  R.ask=shuffle(R.placed,r).slice(0,Math.min(3,P.count));R.q=0;R.hits=0;askWhere();
+ }else{
+  const pairs=G.d>=14&&P.count>=6?2:1,pick=shuffle(R.placed,r).slice(0,pairs*2);
+  R.moved=new Set(pick.map(p=>p.cell));
+  R.after=R.placed.map(p=>({...p}));
+  for(let i=0;i<pick.length;i+=2){const a=R.after.find(p=>p.it.id===pick[i].it.id),b=R.after.find(p=>p.it.id===pick[i+1].it.id);[a.cell,b.cell]=[b.cell,a.cell]}
+  const need=pairs*2;
+  const tap=(c,b)=>{if(R.locked||!R.after.some(p=>p.cell===c))return;const s=R.sel;if(s.has(c)){s.delete(c);b.classList.remove('sel')}else if(s.size<need){s.add(c);b.classList.add('sel')}$('#check').disabled=s.size!==need};
+  draw(R.after,{names:P.names,tap});
+  pn.innerHTML=`<p class="prompt">${pairs>1?'שני זוגות':'שני פריטים'} החליפו מקום. הקישו על ${need} הפריטים שזזו.</p><div class="row"><button class="btn" id="check" disabled>בדיקה</button></div>`;
+  $('#check').onclick=checkSwap;
+ }
+}
+
+function askWhere(){
+ const R=G.R,t=R.ask[R.q];
+ draw([],{tap:(c,b)=>{if(R.locked)return;R.locked=true;const ok=c===t.cell;if(ok)R.hits++;
+  b.classList.add(ok?'ok':'bad');const right=document.querySelector(`.cell[data-c="${t.cell}"]`);right.classList.add('was');right.querySelector('.plate').innerHTML=`<span class="em">${t.it.e}</span>`;
+  setTimeout(()=>{R.locked=false;R.q++;if(R.q<R.ask.length)askWhere();else finish(Math.round(R.hits/R.ask.length*100),R.hits/R.ask.length>=.66,`מצאתם ${R.hits} מתוך ${R.ask.length} מקומות.`)},900)}});
+ $('#panel').innerHTML=`<p class="prompt">איפה עמד <span class="target">${t.it.e}</span> ${t.it.n}? <span class="note">(${R.q+1} מתוך ${R.ask.length})</span></p>`;
+}
+
+function markOpts(correct){
+ const s=G.R.sel;for(const b of document.querySelectorAll('.opt')){const id=+b.dataset.id;b.classList.remove('sel');
+  if(s.has(id))b.classList.add(correct.has(id)?'ok':'bad');else if(correct.has(id))b.classList.add('miss')}
+}
+function checkMissing(){
+ const R=G.R;R.locked=true;const ids=new Set(R.gone.map(g=>g.it.id));let hit=0;for(const id of R.sel)if(ids.has(id))hit++;
+ markOpts(ids);const cls={};for(const g of R.gone)cls[g.cell]='was';draw(R.placed,{names:true,cls});
+ finish(Math.round(hit/R.gone.length*100),hit===R.gone.length,hit===R.gone.length?'בדיוק! הפריטים המסומנים על השולחן הם אלה שנעלמו.':`נעלמו: ${R.gone.map(g=>g.it.n).join(', ')}.`);
+}
+function checkRecall(){
+ const R=G.R;R.locked=true;const ids=new Set(R.placed.map(p=>p.it.id));let hit=0,wrong=0;for(const id of R.sel)ids.has(id)?hit++:wrong++;
+ markOpts(ids);draw(R.placed,{names:true});
+ const sc=Math.max(0,(hit-wrong)/R.P.count);
+ finish(Math.round(sc*100),sc>=.8,`זכרתם ${hit} מתוך ${R.P.count}${wrong?`, ו־${wrong} ${wrong>1?'פריטים לא היו':'פריט לא היה'} על השולחן`:''}.`);
+}
+function checkSwap(){
+ const R=G.R;R.locked=true;let hit=0;const cls={};
+ for(const c of R.sel){const ok=R.moved.has(c);if(ok)hit++;cls[c]=ok?'ok':'bad'}
+ for(const c of R.moved)if(!R.sel.has(c))cls[c]=(cls[c]||'')+' was';
+ draw(R.after,{names:true,cls});
+ finish(Math.round(hit/R.moved.size*100),hit===R.moved.size,hit===R.moved.size?'עין חדה! מצאתם את מה שזז.':'הפריטים המסומנים בירוק הם אלה שהחליפו מקום.');
+}
+
+function finish(pct,ok,text){
+ G.scores.push(pct);S.rounds++;
+ const pn=$('#panel');const old=pn.querySelector('#check');if(old)old.closest('.row').remove();
+ let next='',msg=ok?'מצוין!':'כמעט!';
+ if(G.kind==='journey'){
+  if(ok){S.level++;S.best=Math.max(S.best,S.level);next=`לשלב ${S.level}`}else next='לנסות שוב';
+  G.d=S.level;
+ }else next=G.i<4?'לסבב הבא':'לתוצאה של היום';
+ save();chips();
+ pn.insertAdjacentHTML('beforeend',`<div class="row"><span class="msg ${ok?'good':'poor'}">${msg}</span><span>${text}</span></div><div class="row"><button class="btn" id="next">${next}</button><button class="btn alt" id="quit">למסך הבית</button></div>`);
+ $('#next').onclick=()=>{if(G.kind==='daily'){G.i++;if(G.i<5)round();else dailyDone()}else round()};
+ $('#quit').onclick=home;$('#next').focus({preventScroll:true});
+}
+
+function dailyDone(){
+ const avg=Math.round(G.scores.reduce((a,b)=>a+b,0)/G.scores.length);
+ if(G.first){const t=today();if(S.lastDaily!==t){S.streak=S.lastDaily===yesterday()?S.streak+1:1;S.lastDaily=t}S.hist[t]=avg;
+  const keys=Object.keys(S.hist).sort();while(keys.length>60)delete S.hist[keys.shift()];save()}
+ chips();
+ const line=avg>=90?'זיכרון של פיל. נתראה מחר!':avg>=70?'יום טוב לזיכרון. מחר מנסים להשתפר.':'כל יום של אימון עושה את ההבדל. נתראה מחר.';
+ app.innerHTML=`<div class="card" style="text-align:center;justify-items:center;padding:36px 20px"><h2>האתגר של היום הושלם</h2>
+ <div style="font:clamp(56px,12vw,96px)/1 'Secular One',sans-serif;color:var(--red)">${avg}%</div>
+ <p>${line}</p><p>רצף: <b>${streakNow()}</b> ימים ברציפות${G.first?'':' · זה היה סיבוב אימון, הציון של היום לא השתנה'}</p>
+ <div class="row" style="justify-content:center"><button class="btn" id="j">להמשיך במסע השלבים</button><button class="btn alt" id="h">למסך הבית</button></div></div>`;
+ $('#j').onclick=startJourney;$('#h').onclick=home;
+}
+
+home();
+}
+</script>
+</body>
+</html>
