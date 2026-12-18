@@ -7,7 +7,11 @@
 # =====================================================================
 
 # ----------------------------- הגדרות --------------------------------
-$Color         = '#808080'  # צבע הקווים, השנתות והנקודה (אפור חזק)
+# צבע אוטומטי: הכוונת בודקת את הרקע סביב העכבר ומתחלפת כדי לבלוט
+$AutoColor     = $true      # $false = תמיד הצבע של $Color
+$ColorOnDark   = '#A6A6A6'  # הצבע על רקע כהה (אפור בהיר)
+$ColorOnLight  = '#4D4D4D'  # הצבע על רקע בהיר (אפור כהה)
+$Color         = '#808080'  # הצבע כש-$AutoColor = $false
 $Thickness     = 1          # עובי הקווים שחוצים את המסך (פיקסלים)
 $RulerLength   = 80         # אורך הסרגל עם השנתות מכל צד של המרכז
 $TickStep      = 6          # מרווח בין השנתות
@@ -176,6 +180,10 @@ namespace GrayCrosshair
         public static extern IntPtr MonitorFromPoint(POINT pt, uint flags);
         [DllImport("user32.dll")]
         public static extern bool GetMonitorInfo(IntPtr hMonitor, ref MONITORINFO info);
+        [DllImport("gdi32.dll")]
+        public static extern bool BitBlt(IntPtr dst, int x, int y, int w, int h, IntPtr src, int sx, int sy, uint rop);
+        [DllImport("gdi32.dll")]
+        public static extern bool GdiFlush();
     }
 
     // A 32-bit premultiplied-alpha bitmap that is pushed to a layered window (per-pixel transparency).
@@ -213,6 +221,17 @@ namespace GrayCrosshair
             blend.SourceConstantAlpha = 255;
             blend.AlphaFormat = 1; // AC_SRC_ALPHA
             Native.UpdateLayeredWindow(hwnd, IntPtr.Zero, ref dst, ref size, memDc, ref src, 0, ref blend, Native.ULW_ALPHA);
+        }
+
+        // Copy a block of the screen (top-left at x, y) into Pixels.
+        public bool CaptureScreen(int x, int y)
+        {
+            IntPtr screenDc = Native.GetDC(IntPtr.Zero);
+            bool ok = Native.BitBlt(memDc, 0, 0, Width, Height, screenDc, x, y, 0x00CC0020 /*SRCCOPY*/);
+            Native.ReleaseDC(IntPtr.Zero, screenDc);
+            Native.GdiFlush();
+            if (ok) Marshal.Copy(bits, Pixels, 0, Pixels.Length);
+            return ok;
         }
 
         public void Dispose()
@@ -270,17 +289,22 @@ namespace GrayCrosshair
         private static Rectangle screen;              // the monitor the mouse is on right now
         private static IntPtr monitor = IntPtr.Zero;
         private static bool rulerDirty = true;
-        private static Color ink;
+        private static Color ink, inkOnDark, inkOnLight, fadeFrom;
+        private static bool autoColor, lightBackground;
+        private static int fadeStep = -1;
+        private const int FadeSteps = 8;            // color change takes ~8 timer ticks (~120 ms)
+        private const int SampleRadius = 48;
+        private static LayerSurface sampler;
         private static int thickness, rulerLen, tickStep, dotSize;
         private static double centerA, edgeA, fadeCurve, rulerA, dotA;
         private static bool replaceCursor, visible = true, cursorReplaced;
         private static int lastX = int.MinValue, lastY = int.MinValue, tickCount;
-        private static IntPtr hook = IntPtr.Zero, dotCursor = IntPtr.Zero;
+        private static IntPtr hook = IntPtr.Zero, dotOnDark = IntPtr.Zero, dotOnLight = IntPtr.Zero;
         private static Native.LowLevelMouseProc hookProc;
         private static NotifyIcon tray;
         private static System.Windows.Forms.Timer timer;
 
-        public static void Run(string colorHex, int thick, int rulerLength, int step, int dot,
+        public static void Run(bool auto, string colorOnDark, string colorOnLight, string colorHex, int thick, int rulerLength, int step, int dot,
                                double centerOpacity, double edgeOpacity, double curve,
                                double rulerOpacity, double dotOpacity, bool replace)
         {
@@ -292,7 +316,10 @@ namespace GrayCrosshair
                 try { if (!Native.SetProcessDpiAwarenessContext(new IntPtr(-4))) Native.SetProcessDPIAware(); }
                 catch { try { Native.SetProcessDPIAware(); } catch { } }
 
-                ink = ColorTranslator.FromHtml(colorHex);
+                autoColor = auto;
+                inkOnDark = ColorTranslator.FromHtml(auto ? colorOnDark : colorHex);
+                inkOnLight = ColorTranslator.FromHtml(auto ? colorOnLight : colorHex);
+                ink = inkOnDark;
                 thickness = Math.Max(1, thick);
                 tickStep = Math.Max(2, step);
                 rulerLen = Math.Max(tickStep, rulerLength);
@@ -319,7 +346,16 @@ namespace GrayCrosshair
 
                 BuildTray();
 
-                if (replaceCursor) dotCursor = MakeDotCursor();
+                if (autoColor)
+                {
+                    sampler = new LayerSurface(2 * SampleRadius + 1, 2 * SampleRadius + 1);
+                    CheckBackground(false);
+                }
+                if (replaceCursor)
+                {
+                    dotOnDark = MakeDotCursor(inkOnDark);
+                    dotOnLight = MakeDotCursor(inkOnLight);
+                }
                 ApplyCursor();
 
                 hookProc = HookCallback;
@@ -444,8 +480,18 @@ namespace GrayCrosshair
         {
             Native.POINT p;
             if (Native.GetCursorPos(out p)) MoveTo(p.X, p.Y);
+            ++tickCount;
 
-            if (++tickCount % 60 == 0 && visible)
+            if (autoColor && visible && tickCount % 6 == 0) CheckBackground(true);   // ~10 times a second
+            if (fadeStep >= 0)
+            {
+                fadeStep++;
+                ink = Lerp(fadeFrom, lightBackground ? inkOnLight : inkOnDark, fadeStep / (double)FadeSteps);
+                Repaint();
+                if (fadeStep >= FadeSteps) fadeStep = -1;
+            }
+
+            if (tickCount % 60 == 0 && visible)
             {
                 Rectangle now = MonitorRect(monitor);   // resolution or layout changed?
                 if (now != screen) SelectMonitor(lastX == int.MinValue ? now.Left : lastX, lastY == int.MinValue ? now.Top : lastY, true);
@@ -482,14 +528,70 @@ namespace GrayCrosshair
             else Native.SetWindowPos(ruler.Handle, IntPtr.Zero, rx, ry, 0, 0, SwpMove);
         }
 
-        // A 32x32 cursor that is just a see-through gray dot, hotspot in the middle.
-        private static IntPtr MakeDotCursor()
+        // Look at the screen around the mouse (diagonal spots, away from the crosshair's own lines)
+        // and pick dark gray on a light background, light gray on a dark one.
+        private static void CheckBackground(bool animate)
+        {
+            Native.POINT p;
+            if (!Native.GetCursorPos(out p)) return;
+            int ox = p.X - SampleRadius, oy = p.Y - SampleRadius, size = 2 * SampleRadius + 1;
+            if (!sampler.CaptureScreen(ox, oy)) return;
+
+            double sum = 0; int count = 0;
+            int[] offs = { -48, -32, -16, 16, 32, 48 };
+            foreach (int dy in offs)
+                foreach (int dx in offs)
+                {
+                    int sx = p.X + dx, sy = p.Y + dy;
+                    if (!screen.Contains(sx, sy)) continue;
+                    int v = sampler.Pixels[(dy + SampleRadius) * size + (dx + SampleRadius)];
+                    int r = (v >> 16) & 255, g = (v >> 8) & 255, b = v & 255;
+                    sum += 0.299 * r + 0.587 * g + 0.114 * b;
+                    count++;
+                }
+            if (count == 0) return;
+            double lum = sum / count;
+
+            // a little "dead zone" so it doesn't flicker on medium-gray backgrounds
+            bool light = lightBackground ? lum > 105 : lum > 150;
+            if (light == lightBackground) return;
+            lightBackground = light;
+
+            if (animate) { fadeFrom = ink; fadeStep = 0; }
+            else ink = light ? inkOnLight : inkOnDark;
+            if (cursorReplaced) ApplyCursor();
+        }
+
+        private static Color Lerp(Color a, Color b, double t)
+        {
+            t = Clamp01(t);
+            return Color.FromArgb((int)Math.Round(a.R + (b.R - a.R) * t),
+                                  (int)Math.Round(a.G + (b.G - a.G) * t),
+                                  (int)Math.Round(a.B + (b.B - a.B) * t));
+        }
+
+        // Redraw everything at the current position (after a color change).
+        private static void Repaint()
+        {
+            if (!visible || lastX == int.MinValue) return;
+            int x = lastX, y = lastY, off = thickness / 2;
+            FillLine(hSurf, screen.Width, x - screen.Left, true);
+            hSurf.Push(hLine.Handle, screen.Left, y - off);
+            FillLine(vSurf, screen.Height, y - screen.Top, false);
+            vSurf.Push(vLine.Handle, x - off, screen.Top);
+            int rx = x - rulerLen, ry = y - rulerLen;
+            FillRuler(rx, ry);
+            rSurf.Push(ruler.Handle, rx, ry);
+        }
+
+        // A 32x32 cursor that is just a see-through dot, hotspot in the middle.
+        private static IntPtr MakeDotCursor(Color color)
         {
             const int size = 32;
             using (Bitmap bmp = new Bitmap(size, size, PixelFormat.Format32bppArgb))
             {
                 using (Graphics g = Graphics.FromImage(bmp))
-                using (SolidBrush b = new SolidBrush(Color.FromArgb((int)Math.Round(dotA * 255), ink)))
+                using (SolidBrush b = new SolidBrush(Color.FromArgb((int)Math.Round(dotA * 255), color)))
                 {
                     g.Clear(Color.Transparent);
                     g.SmoothingMode = SmoothingMode.AntiAlias;
@@ -512,9 +614,10 @@ namespace GrayCrosshair
 
         private static void ApplyCursor()
         {
-            if (!replaceCursor || dotCursor == IntPtr.Zero || cursorReplaced) return;
+            IntPtr dot = lightBackground ? dotOnLight : dotOnDark;
+            if (!replaceCursor || dot == IntPtr.Zero) return;
             foreach (uint id in CursorIds)
-                Native.SetSystemCursor(Native.CopyIcon(dotCursor), id); // SetSystemCursor takes ownership of the copy
+                Native.SetSystemCursor(Native.CopyIcon(dot), id); // SetSystemCursor takes ownership of the copy
             cursorReplaced = true;
         }
 
@@ -584,7 +687,7 @@ namespace GrayCrosshair
 
 try {
     Add-Type -TypeDefinition $code -ReferencedAssemblies System.Windows.Forms, System.Drawing -ErrorAction Stop
-    [GrayCrosshair.App]::Run($Color, $Thickness, $RulerLength, $TickStep, $DotSize,
+    [GrayCrosshair.App]::Run($AutoColor, $ColorOnDark, $ColorOnLight, $Color, $Thickness, $RulerLength, $TickStep, $DotSize,
         $CenterOpacity, $EdgeOpacity, $FadeCurve, $RulerOpacity, $DotOpacity, $ReplaceCursor)
 }
 catch {
