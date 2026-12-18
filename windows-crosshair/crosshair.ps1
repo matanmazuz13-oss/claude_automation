@@ -159,6 +159,23 @@ namespace GrayCrosshair
         public static extern bool SetProcessDPIAware();
         [DllImport("user32.dll")]
         public static extern bool SetProcessDpiAwarenessContext(IntPtr value);
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct RECT { public int Left; public int Top; public int Right; public int Bottom; }
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct MONITORINFO
+        {
+            public int cbSize;
+            public RECT rcMonitor;
+            public RECT rcWork;
+            public uint dwFlags;
+        }
+
+        [DllImport("user32.dll")]
+        public static extern IntPtr MonitorFromPoint(POINT pt, uint flags);
+        [DllImport("user32.dll")]
+        public static extern bool GetMonitorInfo(IntPtr hMonitor, ref MONITORINFO info);
     }
 
     // A 32-bit premultiplied-alpha bitmap that is pushed to a layered window (per-pixel transparency).
@@ -250,7 +267,9 @@ namespace GrayCrosshair
 
         private static OverlayWindow hLine, vLine, ruler;
         private static LayerSurface hSurf, vSurf, rSurf;
-        private static Rectangle screen;
+        private static Rectangle screen;              // the monitor the mouse is on right now
+        private static IntPtr monitor = IntPtr.Zero;
+        private static bool rulerDirty = true;
         private static Color ink;
         private static int thickness, rulerLen, tickStep, dotSize;
         private static double centerA, edgeA, fadeCurve, rulerA, dotA;
@@ -291,8 +310,9 @@ namespace GrayCrosshair
                 ruler.HotkeyPressed += delegate { SetVisible(!visible); };
                 hLine.Show(); vLine.Show(); ruler.Show();
 
-                screen = SystemInformation.VirtualScreen;
-                ApplySizes();
+                Native.POINT start;
+                Native.GetCursorPos(out start);
+                SelectMonitor(start.X, start.Y, true);
 
                 // Ctrl + Alt + X toggles the crosshair
                 Native.RegisterHotKey(ruler.Handle, 1, 0x1 | 0x2 | 0x4000, (uint)Keys.X);
@@ -335,12 +355,29 @@ namespace GrayCrosshair
             if (rSurf != null) rSurf.Dispose();
             hSurf = new LayerSurface(screen.Width, thickness);
             vSurf = new LayerSurface(thickness, screen.Height);
-            rSurf = BuildRuler();
-
-            Native.POINT p;
-            Native.GetCursorPos(out p);
-            rSurf.Push(ruler.Handle, p.X - rulerLen, p.Y - rulerLen);
+            rSurf = new LayerSurface(2 * rulerLen + 1, 2 * rulerLen + 1);
+            rulerDirty = true;
             lastX = int.MinValue; lastY = int.MinValue;
+        }
+
+        private static Rectangle MonitorRect(IntPtr mon)
+        {
+            Native.MONITORINFO mi = new Native.MONITORINFO();
+            mi.cbSize = Marshal.SizeOf(typeof(Native.MONITORINFO));
+            if (mon == IntPtr.Zero || !Native.GetMonitorInfo(mon, ref mi))
+                return SystemInformation.VirtualScreen;
+            return Rectangle.FromLTRB(mi.rcMonitor.Left, mi.rcMonitor.Top, mi.rcMonitor.Right, mi.rcMonitor.Bottom);
+        }
+
+        // The lines live only on the monitor that has the mouse; switch when the mouse moves to another one.
+        private static void SelectMonitor(int x, int y, bool force)
+        {
+            Native.POINT pt; pt.X = x; pt.Y = y;
+            IntPtr mon = Native.MonitorFromPoint(pt, 2 /*MONITOR_DEFAULTTONEAREST*/);
+            if (mon == monitor && !force) return;
+            monitor = mon;
+            screen = MonitorRect(mon);
+            ApplySizes();
         }
 
         // Fill a line so it is strongest at the cursor and fades toward each edge of the screen.
@@ -363,10 +400,14 @@ namespace GrayCrosshair
         }
 
         // Tick marks around the center; they get lighter toward the ends of the ruler.
-        private static LayerSurface BuildRuler()
+        // Anything that would spill onto another monitor is left out. (ox, oy) = window position on screen.
+        private static void FillRuler(int ox, int oy)
         {
             int size = 2 * rulerLen + 1, c = rulerLen;
-            LayerSurface s = new LayerSurface(size, size);
+            LayerSurface s = rSurf;
+            Array.Clear(s.Pixels, 0, s.Pixels.Length);
+            int minCol = Math.Max(0, screen.Left - ox), maxCol = Math.Min(size - 1, screen.Right - 1 - ox);
+            int minRow = Math.Max(0, screen.Top - oy), maxRow = Math.Min(size - 1, screen.Bottom - 1 - oy);
             int n = rulerLen / tickStep;
             for (int i = 1; i <= n; i++)
             {
@@ -375,13 +416,18 @@ namespace GrayCrosshair
                 int px = Px(rulerA * (1.0 - 0.55 * d / (double)rulerLen));
                 for (int k = -half; k <= half; k++)
                 {
-                    s.Pixels[(c + k) * size + (c - d)] = px;   // marks on the horizontal line
-                    s.Pixels[(c + k) * size + (c + d)] = px;
-                    s.Pixels[(c - d) * size + (c + k)] = px;   // marks on the vertical line
-                    s.Pixels[(c + d) * size + (c + k)] = px;
+                    SetRulerPx(s, c + k, c - d, px, minRow, maxRow, minCol, maxCol);   // marks on the horizontal line
+                    SetRulerPx(s, c + k, c + d, px, minRow, maxRow, minCol, maxCol);
+                    SetRulerPx(s, c - d, c + k, px, minRow, maxRow, minCol, maxCol);   // marks on the vertical line
+                    SetRulerPx(s, c + d, c + k, px, minRow, maxRow, minCol, maxCol);
                 }
             }
-            return s;
+        }
+
+        private static void SetRulerPx(LayerSurface s, int row, int col, int px, int minRow, int maxRow, int minCol, int maxCol)
+        {
+            if (row < minRow || row > maxRow || col < minCol || col > maxCol) return;
+            s.Pixels[row * s.Width + col] = px;
         }
 
         private static IntPtr HookCallback(int nCode, IntPtr wParam, IntPtr lParam)
@@ -389,9 +435,7 @@ namespace GrayCrosshair
             if (nCode >= 0 && wParam.ToInt32() == Native.WM_MOUSEMOVE)
             {
                 Native.MSLLHOOKSTRUCT info = (Native.MSLLHOOKSTRUCT)Marshal.PtrToStructure(lParam, typeof(Native.MSLLHOOKSTRUCT));
-                int x = Math.Max(screen.Left, Math.Min(screen.Right - 1, info.pt.X));
-                int y = Math.Max(screen.Top, Math.Min(screen.Bottom - 1, info.pt.Y));
-                MoveTo(x, y);
+                MoveTo(info.pt.X, info.pt.Y);
             }
             return Native.CallNextHookEx(hook, nCode, wParam, lParam);
         }
@@ -403,8 +447,8 @@ namespace GrayCrosshair
 
             if (++tickCount % 60 == 0 && visible)
             {
-                Rectangle now = SystemInformation.VirtualScreen;
-                if (now != screen) { screen = now; ApplySizes(); }
+                Rectangle now = MonitorRect(monitor);   // resolution or layout changed?
+                if (now != screen) SelectMonitor(lastX == int.MinValue ? now.Left : lastX, lastY == int.MinValue ? now.Top : lastY, true);
                 uint f = Native.SWP_NOMOVE | Native.SWP_NOSIZE | Native.SWP_NOACTIVATE | Native.SWP_NOOWNERZORDER;
                 Native.SetWindowPos(hLine.Handle, Native.HWND_TOPMOST, 0, 0, 0, 0, f);
                 Native.SetWindowPos(vLine.Handle, Native.HWND_TOPMOST, 0, 0, 0, 0, f);
@@ -414,7 +458,11 @@ namespace GrayCrosshair
 
         private static void MoveTo(int x, int y)
         {
-            if (!visible || (x == lastX && y == lastY)) return;
+            if (!visible) return;
+            SelectMonitor(x, y, false);
+            x = Math.Max(screen.Left, Math.Min(screen.Right - 1, x));
+            y = Math.Max(screen.Top, Math.Min(screen.Bottom - 1, y));
+            if (x == lastX && y == lastY) return;
             bool xChanged = x != lastX, yChanged = y != lastY;
             lastX = x; lastY = y;
             int off = thickness / 2;
@@ -427,7 +475,11 @@ namespace GrayCrosshair
             if (yChanged) { FillLine(vSurf, screen.Height, y - screen.Top, false); vSurf.Push(vLine.Handle, x - off, screen.Top); }
             else Native.SetWindowPos(vLine.Handle, IntPtr.Zero, x - off, screen.Top, 0, 0, SwpMove);
 
-            Native.SetWindowPos(ruler.Handle, IntPtr.Zero, x - rulerLen, y - rulerLen, 0, 0, SwpMove);
+            // ruler: redraw it only when it touches the edge of the monitor (so it doesn't spill onto the other one)
+            int rx = x - rulerLen, ry = y - rulerLen, rs = 2 * rulerLen + 1;
+            bool inside = screen.Contains(new Rectangle(rx, ry, rs, rs));
+            if (!inside || rulerDirty) { FillRuler(rx, ry); rSurf.Push(ruler.Handle, rx, ry); rulerDirty = !inside; }
+            else Native.SetWindowPos(ruler.Handle, IntPtr.Zero, rx, ry, 0, 0, SwpMove);
         }
 
         // A 32x32 cursor that is just a see-through gray dot, hotspot in the middle.
