@@ -1,4 +1,4 @@
-﻿# =====================================================================
+﻿﻿# =====================================================================
 #  Gray full-screen crosshair cursor for Windows
 #  כוונת אפורה לעכבר עם קווים שחוצים את כל המסך
 #
@@ -12,7 +12,14 @@ $Thickness     = 1          # עובי הקווים שחוצים את המסך (
 $RulerLength   = 80         # אורך הסרגל עם השנתות מכל צד של המרכז
 $TickStep      = 6          # מרווח בין השנתות
 $DotSize       = 6          # גודל הנקודה במרכז
-$Opacity       = 1.0        # אטימות: 1.0 = מלא, 0.5 = חצי שקוף
+
+# שקיפות: 1.0 = מלא לגמרי, 0.0 = בלתי נראה
+$CenterOpacity = 0.75       # הקווים ליד העכבר
+$EdgeOpacity   = 0.08       # הקווים בקצה המסך (כמעט נעלמים, לא לגמרי)
+$FadeCurve     = 1.3        # כמה מהר הקווים דוהים (מספר גדול = דוהים מהר יותר)
+$RulerOpacity  = 0.5        # השנתות ליד העכבר (שקוף למחצה, רואים אותיות מתחת)
+$DotOpacity    = 0.55       # הנקודה במרכז (שקופה למחצה, רואים אותיות מתחת)
+
 $ReplaceCursor = $true      # להחליף את החץ של ווינדוס בנקודה האפורה
 # ---------------------------------------------------------------------
 
@@ -35,9 +42,6 @@ namespace GrayCrosshair
         public const int WS_EX_LAYERED = 0x80000;
         public const int WS_EX_NOACTIVATE = 0x08000000;
 
-        public const uint LWA_COLORKEY = 0x1;
-        public const uint LWA_ALPHA = 0x2;
-
         public const uint SWP_NOSIZE = 0x1;
         public const uint SWP_NOMOVE = 0x2;
         public const uint SWP_NOZORDER = 0x4;
@@ -49,9 +53,39 @@ namespace GrayCrosshair
         public const int WM_MOUSEMOVE = 0x200;
         public const int WM_HOTKEY = 0x312;
         public const uint SPI_SETCURSORS = 0x57;
+        public const uint ULW_ALPHA = 0x2;
 
         [StructLayout(LayoutKind.Sequential)]
         public struct POINT { public int X; public int Y; }
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct SIZE { public int cx; public int cy; }
+
+        [StructLayout(LayoutKind.Sequential, Pack = 1)]
+        public struct BLENDFUNCTION
+        {
+            public byte BlendOp;
+            public byte BlendFlags;
+            public byte SourceConstantAlpha;
+            public byte AlphaFormat;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct BITMAPINFO
+        {
+            public uint biSize;
+            public int biWidth;
+            public int biHeight;
+            public ushort biPlanes;
+            public ushort biBitCount;
+            public uint biCompression;
+            public uint biSizeImage;
+            public int biXPelsPerMeter;
+            public int biYPelsPerMeter;
+            public uint biClrUsed;
+            public uint biClrImportant;
+            public uint bmiColors;
+        }
 
         [StructLayout(LayoutKind.Sequential)]
         public struct MSLLHOOKSTRUCT
@@ -76,15 +110,25 @@ namespace GrayCrosshair
         public delegate IntPtr LowLevelMouseProc(int nCode, IntPtr wParam, IntPtr lParam);
 
         [DllImport("user32.dll", SetLastError = true)]
-        public static extern bool SetLayeredWindowAttributes(IntPtr hwnd, uint crKey, byte bAlpha, uint dwFlags);
+        public static extern bool UpdateLayeredWindow(IntPtr hwnd, IntPtr hdcDst, ref POINT pptDst, ref SIZE psize,
+            IntPtr hdcSrc, ref POINT pptSrc, uint crKey, ref BLENDFUNCTION pblend, uint dwFlags);
+        [DllImport("user32.dll")]
+        public static extern IntPtr GetDC(IntPtr hWnd);
+        [DllImport("user32.dll")]
+        public static extern int ReleaseDC(IntPtr hWnd, IntPtr hDC);
+        [DllImport("gdi32.dll")]
+        public static extern IntPtr CreateCompatibleDC(IntPtr hdc);
+        [DllImport("gdi32.dll")]
+        public static extern bool DeleteDC(IntPtr hdc);
+        [DllImport("gdi32.dll")]
+        public static extern IntPtr SelectObject(IntPtr hdc, IntPtr obj);
+        [DllImport("gdi32.dll")]
+        public static extern IntPtr CreateDIBSection(IntPtr hdc, ref BITMAPINFO bmi, uint usage, out IntPtr bits, IntPtr section, uint offset);
+        [DllImport("gdi32.dll")]
+        public static extern bool DeleteObject(IntPtr h);
+
         [DllImport("user32.dll", SetLastError = true)]
         public static extern bool SetWindowPos(IntPtr hWnd, IntPtr after, int x, int y, int cx, int cy, uint flags);
-        [DllImport("user32.dll")]
-        public static extern IntPtr BeginDeferWindowPos(int n);
-        [DllImport("user32.dll")]
-        public static extern IntPtr DeferWindowPos(IntPtr info, IntPtr hWnd, IntPtr after, int x, int y, int cx, int cy, uint flags);
-        [DllImport("user32.dll")]
-        public static extern bool EndDeferWindowPos(IntPtr info);
         [DllImport("user32.dll")]
         public static extern bool GetCursorPos(out POINT p);
         [DllImport("user32.dll", SetLastError = true)]
@@ -109,8 +153,6 @@ namespace GrayCrosshair
         public static extern bool GetIconInfo(IntPtr hIcon, out ICONINFO info);
         [DllImport("user32.dll")]
         public static extern IntPtr CreateIconIndirect(ref ICONINFO info);
-        [DllImport("gdi32.dll")]
-        public static extern bool DeleteObject(IntPtr h);
         [DllImport("user32.dll")]
         public static extern bool SystemParametersInfo(uint action, uint param, IntPtr pv, uint winIni);
         [DllImport("user32.dll")]
@@ -119,24 +161,65 @@ namespace GrayCrosshair
         public static extern bool SetProcessDpiAwarenessContext(IntPtr value);
     }
 
+    // A 32-bit premultiplied-alpha bitmap that is pushed to a layered window (per-pixel transparency).
+    internal sealed class LayerSurface : IDisposable
+    {
+        public readonly int Width, Height;
+        public readonly int[] Pixels;
+        private IntPtr memDc, bmp, oldBmp, bits;
+
+        public LayerSurface(int width, int height)
+        {
+            Width = Math.Max(1, width);
+            Height = Math.Max(1, height);
+            Pixels = new int[Width * Height];
+            IntPtr screenDc = Native.GetDC(IntPtr.Zero);
+            memDc = Native.CreateCompatibleDC(screenDc);
+            Native.ReleaseDC(IntPtr.Zero, screenDc);
+            Native.BITMAPINFO bi = new Native.BITMAPINFO();
+            bi.biSize = 40;
+            bi.biWidth = Width;
+            bi.biHeight = -Height; // top-down rows
+            bi.biPlanes = 1;
+            bi.biBitCount = 32;
+            bmp = Native.CreateDIBSection(memDc, ref bi, 0, out bits, IntPtr.Zero, 0);
+            oldBmp = Native.SelectObject(memDc, bmp);
+        }
+
+        public void Push(IntPtr hwnd, int x, int y)
+        {
+            Marshal.Copy(Pixels, 0, bits, Pixels.Length);
+            Native.POINT dst; dst.X = x; dst.Y = y;
+            Native.SIZE size; size.cx = Width; size.cy = Height;
+            Native.POINT src = new Native.POINT();
+            Native.BLENDFUNCTION blend = new Native.BLENDFUNCTION();
+            blend.SourceConstantAlpha = 255;
+            blend.AlphaFormat = 1; // AC_SRC_ALPHA
+            Native.UpdateLayeredWindow(hwnd, IntPtr.Zero, ref dst, ref size, memDc, ref src, 0, ref blend, Native.ULW_ALPHA);
+        }
+
+        public void Dispose()
+        {
+            if (memDc == IntPtr.Zero) return;
+            Native.SelectObject(memDc, oldBmp);
+            Native.DeleteObject(bmp);
+            Native.DeleteDC(memDc);
+            memDc = IntPtr.Zero;
+        }
+    }
+
     // A borderless, click-through, always-on-top window that never takes focus.
     public class OverlayWindow : Form
     {
-        public static readonly Color KeyColor = Color.FromArgb(255, 0, 255);
-        private readonly bool useColorKey;
-        private readonly byte alpha;
         public event EventHandler HotkeyPressed;
 
-        public OverlayWindow(bool useColorKey, byte alpha)
+        public OverlayWindow()
         {
-            this.useColorKey = useColorKey;
-            this.alpha = alpha;
             FormBorderStyle = FormBorderStyle.None;
             ShowInTaskbar = false;
             StartPosition = FormStartPosition.Manual;
             ControlBox = false;
             Text = string.Empty;
-            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint, true);
         }
 
         protected override CreateParams CreateParams
@@ -152,14 +235,6 @@ namespace GrayCrosshair
 
         protected override bool ShowWithoutActivation { get { return true; } }
 
-        protected override void OnHandleCreated(EventArgs e)
-        {
-            base.OnHandleCreated(e);
-            uint flags = Native.LWA_ALPHA;
-            if (useColorKey) flags |= Native.LWA_COLORKEY;
-            Native.SetLayeredWindowAttributes(Handle, (uint)ColorTranslator.ToWin32(KeyColor), alpha, flags);
-        }
-
         protected override void WndProc(ref Message m)
         {
             if (m.Msg == Native.WM_HOTKEY && HotkeyPressed != null)
@@ -174,9 +249,11 @@ namespace GrayCrosshair
         private const uint SwpMove = Native.SWP_NOSIZE | Native.SWP_NOZORDER | Native.SWP_NOACTIVATE | Native.SWP_NOOWNERZORDER;
 
         private static OverlayWindow hLine, vLine, ruler;
+        private static LayerSurface hSurf, vSurf, rSurf;
         private static Rectangle screen;
         private static Color ink;
         private static int thickness, rulerLen, tickStep, dotSize;
+        private static double centerA, edgeA, fadeCurve, rulerA, dotA;
         private static bool replaceCursor, visible = true, cursorReplaced;
         private static int lastX = int.MinValue, lastY = int.MinValue, tickCount;
         private static IntPtr hook = IntPtr.Zero, dotCursor = IntPtr.Zero;
@@ -184,7 +261,9 @@ namespace GrayCrosshair
         private static NotifyIcon tray;
         private static System.Windows.Forms.Timer timer;
 
-        public static void Run(string colorHex, int thick, int rulerLength, int step, int dot, double opacity, bool replace)
+        public static void Run(string colorHex, int thick, int rulerLength, int step, int dot,
+                               double centerOpacity, double edgeOpacity, double curve,
+                               double rulerOpacity, double dotOpacity, bool replace)
         {
             bool isNew;
             using (Mutex mutex = new Mutex(true, "Local\\GrayFullScreenCrosshair", out isNew))
@@ -195,29 +274,24 @@ namespace GrayCrosshair
                 catch { try { Native.SetProcessDPIAware(); } catch { } }
 
                 ink = ColorTranslator.FromHtml(colorHex);
-                if (ink.ToArgb() == OverlayWindow.KeyColor.ToArgb()) ink = Color.FromArgb(254, 0, 255);
                 thickness = Math.Max(1, thick);
                 tickStep = Math.Max(2, step);
                 rulerLen = Math.Max(tickStep, rulerLength);
                 dotSize = Math.Max(1, dot);
+                centerA = Clamp01(centerOpacity);
+                edgeA = Math.Min(Clamp01(edgeOpacity), centerA);
+                fadeCurve = Math.Max(0.1, curve);
+                rulerA = Clamp01(rulerOpacity);
+                dotA = Clamp01(dotOpacity);
                 replaceCursor = replace;
-                byte a = (byte)Math.Max(26, Math.Min(255, (int)Math.Round(opacity * 255)));
 
-                hLine = new OverlayWindow(false, a);
-                vLine = new OverlayWindow(false, a);
-                ruler = new OverlayWindow(true, a);
-                hLine.BackColor = ink;
-                vLine.BackColor = ink;
-                ruler.BackColor = OverlayWindow.KeyColor;
-                ruler.Paint += PaintRuler;
+                hLine = new OverlayWindow();
+                vLine = new OverlayWindow();
+                ruler = new OverlayWindow();
                 ruler.HotkeyPressed += delegate { SetVisible(!visible); };
+                hLine.Show(); vLine.Show(); ruler.Show();
 
                 screen = SystemInformation.VirtualScreen;
-                int r = 2 * rulerLen + 1;
-                hLine.Bounds = new Rectangle(screen.Left, screen.Top, screen.Width, thickness);
-                vLine.Bounds = new Rectangle(screen.Left, screen.Top, thickness, screen.Height);
-                ruler.Bounds = new Rectangle(screen.Left, screen.Top, r, r);
-                hLine.Show(); vLine.Show(); ruler.Show();
                 ApplySizes();
 
                 // Ctrl + Alt + X toggles the crosshair
@@ -244,36 +318,70 @@ namespace GrayCrosshair
             }
         }
 
-        private static void ApplySizes()
+        private static double Clamp01(double v) { return Math.Max(0.0, Math.Min(1.0, v)); }
+
+        // Premultiplied ARGB pixel of the ink color at the given opacity.
+        private static int Px(double alpha)
         {
-            int r = 2 * rulerLen + 1;
-            Native.SetWindowPos(hLine.Handle, Native.HWND_TOPMOST, screen.Left, screen.Top, screen.Width, thickness, Native.SWP_NOACTIVATE);
-            Native.SetWindowPos(vLine.Handle, Native.HWND_TOPMOST, screen.Left, screen.Top, thickness, screen.Height, Native.SWP_NOACTIVATE);
-            Native.SetWindowPos(ruler.Handle, Native.HWND_TOPMOST, screen.Left, screen.Top, r, r, Native.SWP_NOACTIVATE);
-            lastX = int.MinValue;
+            int a = (int)Math.Round(Clamp01(alpha) * 255);
+            int r = ink.R * a / 255, g = ink.G * a / 255, b = ink.B * a / 255;
+            return (a << 24) | (r << 16) | (g << 8) | b;
         }
 
-        private static void PaintRuler(object sender, PaintEventArgs e)
+        private static void ApplySizes()
         {
-            Graphics g = e.Graphics;
-            g.Clear(OverlayWindow.KeyColor);
-            int c = rulerLen;
-            int n = rulerLen / tickStep;
-            using (SolidBrush b = new SolidBrush(ink))
+            if (hSurf != null) hSurf.Dispose();
+            if (vSurf != null) vSurf.Dispose();
+            if (rSurf != null) rSurf.Dispose();
+            hSurf = new LayerSurface(screen.Width, thickness);
+            vSurf = new LayerSurface(thickness, screen.Height);
+            rSurf = BuildRuler();
+
+            Native.POINT p;
+            Native.GetCursorPos(out p);
+            rSurf.Push(ruler.Handle, p.X - rulerLen, p.Y - rulerLen);
+            lastX = int.MinValue; lastY = int.MinValue;
+        }
+
+        // Fill a line so it is strongest at the cursor and fades toward each edge of the screen.
+        private static void FillLine(LayerSurface s, int length, int center, bool horizontal)
+        {
+            center = Math.Max(0, Math.Min(length - 1, center));
+            double before = center, after = length - 1 - center;
+            for (int i = 0; i < length; i++)
             {
-                for (int i = 1; i <= n; i++)
+                int d = i - center;
+                double span = d < 0 ? before : after;
+                double t = span <= 0 ? 0 : Math.Min(1.0, Math.Abs(d) / span);
+                int px = Px(edgeA + (centerA - edgeA) * Math.Pow(1.0 - t, fadeCurve));
+                for (int k = 0; k < thickness; k++)
                 {
-                    int d = i * tickStep;
-                    int half = (i % 5 == 0) ? 7 : 3;   // every 5th tick is longer
-                    int len = 2 * half + 1;
-                    // marks on the horizontal line
-                    g.FillRectangle(b, c - d, c - half, 1, len);
-                    g.FillRectangle(b, c + d, c - half, 1, len);
-                    // marks on the vertical line
-                    g.FillRectangle(b, c - half, c - d, len, 1);
-                    g.FillRectangle(b, c - half, c + d, len, 1);
+                    if (horizontal) s.Pixels[k * length + i] = px;
+                    else s.Pixels[i * thickness + k] = px;
                 }
             }
+        }
+
+        // Tick marks around the center; they get lighter toward the ends of the ruler.
+        private static LayerSurface BuildRuler()
+        {
+            int size = 2 * rulerLen + 1, c = rulerLen;
+            LayerSurface s = new LayerSurface(size, size);
+            int n = rulerLen / tickStep;
+            for (int i = 1; i <= n; i++)
+            {
+                int d = i * tickStep;
+                int half = (i % 5 == 0) ? 7 : 3;   // every 5th tick is longer
+                int px = Px(rulerA * (1.0 - 0.55 * d / (double)rulerLen));
+                for (int k = -half; k <= half; k++)
+                {
+                    s.Pixels[(c + k) * size + (c - d)] = px;   // marks on the horizontal line
+                    s.Pixels[(c + k) * size + (c + d)] = px;
+                    s.Pixels[(c - d) * size + (c + k)] = px;   // marks on the vertical line
+                    s.Pixels[(c + d) * size + (c + k)] = px;
+                }
+            }
+            return s;
         }
 
         private static IntPtr HookCallback(int nCode, IntPtr wParam, IntPtr lParam)
@@ -307,31 +415,29 @@ namespace GrayCrosshair
         private static void MoveTo(int x, int y)
         {
             if (!visible || (x == lastX && y == lastY)) return;
+            bool xChanged = x != lastX, yChanged = y != lastY;
             lastX = x; lastY = y;
             int off = thickness / 2;
-            int hx = screen.Left, hy = y - off;
-            int vx = x - off, vy = screen.Top;
-            int rx = x - rulerLen, ry = y - rulerLen;
 
-            IntPtr dwp = Native.BeginDeferWindowPos(3);
-            if (dwp != IntPtr.Zero) dwp = Native.DeferWindowPos(dwp, hLine.Handle, IntPtr.Zero, hx, hy, 0, 0, SwpMove);
-            if (dwp != IntPtr.Zero) dwp = Native.DeferWindowPos(dwp, vLine.Handle, IntPtr.Zero, vx, vy, 0, 0, SwpMove);
-            if (dwp != IntPtr.Zero) dwp = Native.DeferWindowPos(dwp, ruler.Handle, IntPtr.Zero, rx, ry, 0, 0, SwpMove);
-            if (dwp != IntPtr.Zero && Native.EndDeferWindowPos(dwp)) return;
+            // horizontal line: its fade depends on x, its position on y
+            if (xChanged) { FillLine(hSurf, screen.Width, x - screen.Left, true); hSurf.Push(hLine.Handle, screen.Left, y - off); }
+            else Native.SetWindowPos(hLine.Handle, IntPtr.Zero, screen.Left, y - off, 0, 0, SwpMove);
 
-            Native.SetWindowPos(hLine.Handle, IntPtr.Zero, hx, hy, 0, 0, SwpMove);
-            Native.SetWindowPos(vLine.Handle, IntPtr.Zero, vx, vy, 0, 0, SwpMove);
-            Native.SetWindowPos(ruler.Handle, IntPtr.Zero, rx, ry, 0, 0, SwpMove);
+            // vertical line: its fade depends on y, its position on x
+            if (yChanged) { FillLine(vSurf, screen.Height, y - screen.Top, false); vSurf.Push(vLine.Handle, x - off, screen.Top); }
+            else Native.SetWindowPos(vLine.Handle, IntPtr.Zero, x - off, screen.Top, 0, 0, SwpMove);
+
+            Native.SetWindowPos(ruler.Handle, IntPtr.Zero, x - rulerLen, y - rulerLen, 0, 0, SwpMove);
         }
 
-        // A 32x32 cursor that is just a gray dot, hotspot in the middle.
+        // A 32x32 cursor that is just a see-through gray dot, hotspot in the middle.
         private static IntPtr MakeDotCursor()
         {
             const int size = 32;
             using (Bitmap bmp = new Bitmap(size, size, PixelFormat.Format32bppArgb))
             {
                 using (Graphics g = Graphics.FromImage(bmp))
-                using (SolidBrush b = new SolidBrush(ink))
+                using (SolidBrush b = new SolidBrush(Color.FromArgb((int)Math.Round(dotA * 255), ink)))
                 {
                     g.Clear(Color.Transparent);
                     g.SmoothingMode = SmoothingMode.AntiAlias;
@@ -426,7 +532,8 @@ namespace GrayCrosshair
 
 try {
     Add-Type -TypeDefinition $code -ReferencedAssemblies System.Windows.Forms, System.Drawing -ErrorAction Stop
-    [GrayCrosshair.App]::Run($Color, $Thickness, $RulerLength, $TickStep, $DotSize, $Opacity, $ReplaceCursor)
+    [GrayCrosshair.App]::Run($Color, $Thickness, $RulerLength, $TickStep, $DotSize,
+        $CenterOpacity, $EdgeOpacity, $FadeCurve, $RulerOpacity, $DotOpacity, $ReplaceCursor)
 }
 catch {
     Add-Type -AssemblyName System.Windows.Forms
