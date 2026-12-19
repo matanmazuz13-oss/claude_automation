@@ -18,11 +18,11 @@ $TickStep      = 6          # מרווח בין השנתות
 $DotSize       = 6          # גודל הנקודה במרכז
 
 # שקיפות: 1.0 = מלא לגמרי, 0.0 = בלתי נראה
-$CenterOpacity = 0.75       # הקווים ליד העכבר
-$EdgeOpacity   = 0.08       # הקווים בקצה המסך (כמעט נעלמים, לא לגמרי)
-$FadeCurve     = 1.3        # כמה מהר הקווים דוהים (מספר גדול = דוהים מהר יותר)
-$RulerOpacity  = 0.5        # השנתות ליד העכבר (שקוף למחצה, רואים אותיות מתחת)
-$DotOpacity    = 0.55       # הנקודה במרכז (שקופה למחצה, רואים אותיות מתחת)
+$CenterOpacity = 1.0        # הקווים באמצע, ליד העכבר (1.0 = צבע מלא)
+$EdgeOpacity   = 0.02       # הקווים בקצה המסך (כמעט 0, לא נעלמים לגמרי)
+$FadeCurve     = 1.5        # מספר גדול = הצבע נשאר מלא יותר זמן ודוהה רק קרוב לקצה
+$RulerOpacity  = 1.0        # השנתות באמצע (דוהות לכיוון קצה הסרגל)
+$DotOpacity    = 1.0        # הנקודה במרכז
 
 $ReplaceCursor = $true      # להחליף את החץ של ווינדוס בנקודה האפורה
 # ---------------------------------------------------------------------
@@ -426,7 +426,7 @@ namespace GrayCrosshair
                 int d = i - center;
                 double span = d < 0 ? before : after;
                 double t = span <= 0 ? 0 : Math.Min(1.0, Math.Abs(d) / span);
-                int px = Px(edgeA + (centerA - edgeA) * Math.Pow(1.0 - t, fadeCurve));
+                int px = Px(edgeA + (centerA - edgeA) * (1.0 - Math.Pow(t, fadeCurve)));
                 for (int k = 0; k < thickness; k++)
                 {
                     if (horizontal) s.Pixels[k * length + i] = px;
@@ -449,7 +449,7 @@ namespace GrayCrosshair
             {
                 int d = i * tickStep;
                 int half = (i % 5 == 0) ? 7 : 3;   // every 5th tick is longer
-                int px = Px(rulerA * (1.0 - 0.55 * d / (double)rulerLen));
+                int px = Px(rulerA * (1.0 - 0.92 * Math.Pow(d / (double)rulerLen, fadeCurve)));
                 for (int k = -half; k <= half; k++)
                 {
                     SetRulerPx(s, c + k, c - d, px, minRow, maxRow, minCol, maxCol);   // marks on the horizontal line
