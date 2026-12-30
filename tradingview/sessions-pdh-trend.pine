@@ -1,0 +1,220 @@
+//@version=6
+// Session highs and lows (Asia, London, New York), previous day high/low, and a trend box for three timeframes.
+//
+// - A line starts at the bar that made the level and ends at the bar that breaks it. Unbroken levels run to the current bar.
+// - Levels are measured on 5-minute bars even on slower charts, so they are the same price on 5m, 15m, 1H and 4H.
+// - Hours are New York time by default, so daylight saving needs no adjustment.
+indicator("Sessions H/L + PDH/PDL + Trend Box", "Sessions + Trend", overlay = true, max_lines_count = 100)
+
+// ————— Constants
+const int    MS_IN_DAY      = 24 * 60 * 60 * 1000
+const int    AUTO_NAME_BARS = 60 // In "Auto", a session further back than this gets its names at the end of the lines.
+
+const string DAY_NEW_YORK   = "New York session"
+const string DAY_FULL       = "Full day"
+const string NAME_AUTO      = "Auto"
+const string NAME_SESSION   = "Over the session"
+const string NAME_END       = "End of the line"
+const string BY_EMA         = "Price vs EMA"
+const string BY_STRUCTURE   = "Market structure"
+
+const string GRP_SESSIONS   = "Sessions"
+const string GRP_DAY        = "Previous day"
+const string GRP_LINES      = "Lines and names"
+const string GRP_TREND      = "Trend box"
+
+// ————— Inputs
+bool   asiaShowInput    = input.bool(true, "Asia", inline = "asia", group = GRP_SESSIONS)
+string asiaHoursInput   = input.session("1800-0200", "", inline = "asia", group = GRP_SESSIONS, display = display.none)
+color  asiaColorInput   = input.color(#4CAF50, "", inline = "asia", group = GRP_SESSIONS)
+bool   londonShowInput  = input.bool(true, "London", inline = "london", group = GRP_SESSIONS)
+string londonHoursInput = input.session("0300-0930", "", inline = "london", group = GRP_SESSIONS, display = display.none)
+color  londonColorInput = input.color(#00BCD4, "", inline = "london", group = GRP_SESSIONS)
+bool   nyShowInput      = input.bool(false, "New York", inline = "ny", group = GRP_SESSIONS)
+string nyHoursInput     = input.session("0930-1600", "", inline = "ny", group = GRP_SESSIONS, display = display.none)
+color  nyColorInput     = input.color(#FF9800, "", inline = "ny", group = GRP_SESSIONS)
+string timezoneInput    = input.string("America/New_York", "Time zone", options = ["America/New_York", "Europe/London", "Asia/Jerusalem", "UTC"], group = GRP_SESSIONS, display = display.none, tooltip = "The hours above are read in this time zone. If you change it, change the hours too.")
+
+bool   dayShowInput     = input.bool(true, "PDH / PDL", inline = "day", group = GRP_DAY)
+color  dayColorInput    = input.color(#DBDBDB, "", inline = "day", group = GRP_DAY)
+string daySourceInput   = input.string(DAY_NEW_YORK, "Measured on", options = [DAY_NEW_YORK, DAY_FULL], group = GRP_DAY, display = display.none, tooltip = "New York session: yesterday's high and low during the New York hours set above.\nFull day: the whole previous daily candle, overnight included.")
+bool   splitShowInput   = input.bool(true, "Day separator", inline = "split", group = GRP_DAY)
+color  splitColorInput  = input.color(color.new(#787B86, 40), "", inline = "split", group = GRP_DAY)
+
+int    widthInput       = input.int(2, "Line width", minval = 1, maxval = 5, group = GRP_LINES, display = display.none)
+bool   cutInput         = input.bool(true, "End a line where price breaks it", group = GRP_LINES)
+bool   nameShowInput    = input.bool(true, "Names", inline = "names", group = GRP_LINES)
+string nameSizeInput    = input.string(size.normal, "", options = [size.tiny, size.small, size.normal, size.large], inline = "names", group = GRP_LINES, display = display.none)
+string nameSpotInput    = input.string(NAME_AUTO, "", options = [NAME_AUTO, NAME_SESSION, NAME_END], inline = "names", group = GRP_LINES, display = display.none, tooltip = "Auto keeps a name over its session, and moves it to the end of the line once the session is far back, so it stays on screen on low timeframes.")
+
+bool   boxShowInput     = input.bool(true, "Show", inline = "box", group = GRP_TREND)
+string boxSpotInput     = input.string(position.top_right, "", options = [position.top_left, position.top_center, position.top_right, position.middle_left, position.middle_right, position.bottom_left, position.bottom_center, position.bottom_right], inline = "box", group = GRP_TREND, display = display.none)
+string boxSizeInput     = input.string(size.normal, "", options = [size.tiny, size.small, size.normal, size.large], inline = "box", group = GRP_TREND, display = display.none)
+string tf1Input         = input.timeframe("15", "Timeframes", inline = "tf", group = GRP_TREND, display = display.none)
+string tf2Input         = input.timeframe("60", "", inline = "tf", group = GRP_TREND, display = display.none)
+string tf3Input         = input.timeframe("240", "", inline = "tf", group = GRP_TREND, display = display.none)
+string methodInput      = input.string(BY_EMA, "Trend by", options = [BY_EMA, BY_STRUCTURE], group = GRP_TREND, display = display.none, tooltip = "Price vs EMA: bullish while price is above the EMA of that timeframe.\nMarket structure: bullish after a close above the last swing high, bearish after a close below the last swing low.\nBoth include the candle that is still open, so a trend can change back before it closes.")
+int    emaLengthInput   = input.int(50, "EMA length", minval = 1, group = GRP_TREND, display = display.none, active = methodInput == BY_EMA)
+int    swingLengthInput = input.int(5, "Swing length", minval = 1, group = GRP_TREND, display = display.none, active = methodInput == BY_STRUCTURE, tooltip = "Bars on each side that a swing high or low must beat.")
+color  bullColorInput   = input.color(#00E676, "Bullish, bearish, background", inline = "colors", group = GRP_TREND)
+color  bearColorInput   = input.color(#FF5252, "", inline = "colors", group = GRP_TREND)
+color  boxColorInput    = input.color(color.new(#363A45, 85), "", inline = "colors", group = GRP_TREND)
+
+// ————— Types and state
+//@type The high and low of one time window. Every "At" field is the opening time of a chart bar, except `openedAt`.
+type SessionRange
+    bool  isOpen     // The window is open right now.
+    int   openedAt   // Time of its first intrabar.
+    int   lastAt     // Its latest chart bar, where its names sit.
+    int   lastIndex
+    float hi
+    int   hiMadeAt
+    int   hiBrokenAt // Set once price trades above the high after the window closes.
+    float lo
+    int   loMadeAt
+    int   loBrokenAt
+
+var SessionRange asia      = SessionRange.new()
+var SessionRange london    = SessionRange.new()
+var SessionRange newYork   = SessionRange.new()
+var SessionRange today     = SessionRange.new()
+var SessionRange yesterday = SessionRange.new()
+
+var int          historyStart = na // Time of the first intrabar loaded.
+var array<line>  levelLines   = array.new<line>()
+var array<label> levelNames   = array.new<label>()
+var table        trendBox     = table.new(boxSpotInput, 2, 3, border_width = 1)
+
+// ————— Functions
+//@function Whether the bar opens inside `hours`. Runs on the intrabars, through the request below.
+isInHours(string hours) =>
+    not na(time(timeframe.period, hours, timezoneInput))
+
+//@function Feeds one intrabar to the range: it grows while its window is open, then watches for the break of each side.
+method update(SessionRange this, int barTime, float barHigh, float barLow, bool inWindow) =>
+    if inWindow
+        // The 24-hour check separates the days of symbols that only trade inside the window, like stocks.
+        if not this.isOpen or barTime - this.openedAt >= MS_IN_DAY
+            this.isOpen     := true
+            this.openedAt   := barTime
+            this.hi         := na
+            this.lo         := na
+            this.hiBrokenAt := na
+            this.loBrokenAt := na
+        if na(this.hi) or barHigh > this.hi
+            this.hi       := barHigh
+            this.hiMadeAt := time
+        if na(this.lo) or barLow < this.lo
+            this.lo       := barLow
+            this.loMadeAt := time
+        this.lastAt    := time
+        this.lastIndex := bar_index
+    else
+        this.isOpen := false
+        if na(this.hiBrokenAt) and barHigh > this.hi
+            this.hiBrokenAt := time
+        if na(this.loBrokenAt) and barLow < this.lo
+            this.loBrokenAt := time
+    this
+
+//@function Draws the line and the name of one level.
+drawLevel(string name, bool isHigh, float price, int madeAt, int brokenAt, SessionRange source, color levelColor) =>
+    int  endsAt = cutInput and not na(brokenAt) ? brokenAt : time
+    bool atEnd  = nameSpotInput == NAME_END or (nameSpotInput == NAME_AUTO and bar_index - source.lastIndex > AUTO_NAME_BARS)
+    levelLines.push(line.new(madeAt, price, endsAt, price, xloc.bar_time, color = levelColor, width = widthInput))
+    if nameShowInput
+        string nameStyle = atEnd ? label.style_label_left : isHigh ? label.style_label_down : label.style_label_up
+        levelNames.push(label.new(atEnd ? endsAt : source.lastAt, price, name, xloc.bar_time, color = color(na), style = nameStyle, textcolor = levelColor, size = nameSizeInput))
+
+//@function Draws both levels of a range, unless its start is missing from the loaded history and the levels could be wrong.
+method draw(SessionRange this, string highName, string lowName, color levelColor) =>
+    if this.openedAt > historyStart
+        drawLevel(highName, true, this.hi, this.hiMadeAt, this.hiBrokenAt, this, levelColor)
+        drawLevel(lowName, false, this.lo, this.loMadeAt, this.loBrokenAt, this, levelColor)
+
+//@function Trend of the timeframe it runs on: 1 bullish, -1 bearish, 0 undecided.
+trendDirection() =>
+    float average   = ta.ema(close, emaLengthInput)
+    float pivotHigh = ta.pivothigh(high, swingLengthInput, swingLengthInput)
+    float pivotLow  = ta.pivotlow(low, swingLengthInput, swingLengthInput)
+    var float swingHigh = na
+    var float swingLow  = na
+    var int   structure = 0
+    if not na(pivotHigh)
+        swingHigh := pivotHigh
+    if not na(pivotLow)
+        swingLow := pivotLow
+    // Each swing counts once: after its break, only a newer swing can change the trend.
+    if close > swingHigh
+        structure := 1
+        swingHigh := na
+    if close < swingLow
+        structure := -1
+        swingLow  := na
+    methodInput == BY_STRUCTURE ? structure : close > average ? 1 : close < average ? -1 : 0
+
+//@function Short name of a timeframe: "15" is 15M, "240" is 4H.
+timeframeName(string tf) =>
+    int seconds = timeframe.in_seconds(tf)
+    seconds < 3600 ? str.tostring(seconds / 60) + "M" : seconds < 86400 ? str.tostring(seconds / 3600) + "H" : tf == "" ? timeframe.period : tf
+
+//@function Fills one row of the trend box.
+fillRow(int row, string tf, int direction) =>
+    string state      = direction > 0 ? "BULLISH" : direction < 0 ? "BEARISH" : "—"
+    color  stateColor = direction > 0 ? bullColorInput : direction < 0 ? bearColorInput : chart.fg_color
+    trendBox.cell(0, row, timeframeName(tf) + " Trend", text_color = chart.fg_color, text_size = boxSizeInput, bgcolor = boxColorInput)
+    trendBox.cell(1, row, state, text_color = stateColor, text_size = boxSizeInput, bgcolor = boxColorInput)
+
+// ————— Calculations
+bool   isNewDay      = timeframe.change("1D")
+float  splitPadding  = ta.atr(14)
+string intrabarTf    = timeframe.in_seconds() > 300 ? "5" : timeframe.period
+int    intrabarCount = math.min(100000, int(8 * 86400 / timeframe.in_seconds(intrabarTf))) // About 8 days.
+
+if timeframe.isintraday
+    // A new day turns today's range into yesterday's. A day without bars in its window keeps the older levels.
+    if isNewDay and not na(today.hi)
+        yesterday := today
+        yesterday.hiBrokenAt := na
+        yesterday.loBrokenAt := na
+        today := SessionRange.new()
+
+    [times, highs, lows, inAsia, inLondon, inNewYork] = request.security_lower_tf(syminfo.tickerid, intrabarTf, [time, high, low, isInHours(asiaHoursInput), isInHours(londonHoursInput), isInHours(nyHoursInput)], calc_bars_count = intrabarCount)
+    for [i, barTime] in times
+        if na(historyStart)
+            historyStart := barTime
+        float barHigh = highs.get(i)
+        float barLow  = lows.get(i)
+        asia.update(barTime, barHigh, barLow, inAsia.get(i))
+        london.update(barTime, barHigh, barLow, inLondon.get(i))
+        newYork.update(barTime, barHigh, barLow, inNewYork.get(i))
+        today.update(barTime, barHigh, barLow, daySourceInput == DAY_FULL or inNewYork.get(i))
+        yesterday.update(barTime, barHigh, barLow, false)
+
+int trend1 = request.security(syminfo.tickerid, tf1Input, trendDirection())
+int trend2 = request.security(syminfo.tickerid, tf2Input, trendDirection())
+int trend3 = request.security(syminfo.tickerid, tf3Input, trendDirection())
+
+// ————— Visuals
+if splitShowInput and isNewDay and timeframe.isintraday
+    line.new(time, low - splitPadding, time, high + splitPadding, xloc.bar_time, color = splitColorInput, style = line.style_dotted, width = 2)
+
+if barstate.islast
+    while levelLines.size() > 0
+        line.delete(levelLines.pop())
+    while levelNames.size() > 0
+        label.delete(levelNames.pop())
+
+    if asiaShowInput
+        asia.draw("Asia High", "Asia Low", asiaColorInput)
+    if londonShowInput
+        london.draw("London High", "London Low", londonColorInput)
+    if nyShowInput
+        newYork.draw("NY High", "NY Low", nyColorInput)
+    if dayShowInput
+        yesterday.draw("PDH", "PDL", dayColorInput)
+
+    if boxShowInput
+        fillRow(0, tf1Input, trend1)
+        fillRow(1, tf2Input, trend2)
+        fillRow(2, tf3Input, trend3)
