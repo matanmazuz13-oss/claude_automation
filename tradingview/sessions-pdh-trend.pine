@@ -1,10 +1,13 @@
 //@version=6
-// Session highs and lows (Asia, London, New York), previous day high/low, and a trend box for three timeframes.
+// Session highs and lows (Asia, London, New York), previous day high/low, sweeps of those levels, SMT divergence
+// with a second symbol, and a trend box for three timeframes.
 //
 // - A line starts at the bar that made the level and ends at the bar that breaks it. Unbroken levels run to the current bar.
 // - Levels are measured on 5-minute bars even on slower charts, so they are the same price on 5m, 15m, 1H and 4H.
+// - A sweep is a level that price trades through and then closes back inside of, within a few chart bars.
+// - SMT compares the last two swings here with the same moments on the other symbol: one makes a new extreme, the other does not.
 // - Hours are New York time by default, so daylight saving needs no adjustment.
-indicator("Sessions H/L + PDH/PDL + Trend Box", "Sessions + Trend", overlay = true, max_lines_count = 100)
+indicator("Sessions H/L + PDH/PDL + Trend Box", "Sessions + Trend", overlay = true, max_lines_count = 500, max_labels_count = 500)
 
 // ————— Constants
 const int    MS_IN_DAY      = 24 * 60 * 60 * 1000
@@ -21,6 +24,9 @@ const string BY_STRUCTURE   = "Market structure"
 const string GRP_SESSIONS   = "Sessions"
 const string GRP_DAY        = "Previous day"
 const string GRP_LINES      = "Lines and names"
+const string GRP_SWEEP      = "Sweeps"
+const string GRP_SMT        = "SMT divergence"
+const string GRP_ALERTS     = "Alerts"
 const string GRP_TREND      = "Trend box"
 
 // ————— Inputs
@@ -47,6 +53,20 @@ bool   nameShowInput    = input.bool(true, "Names", inline = "names", group = GR
 string nameSizeInput    = input.string(size.normal, "", options = [size.tiny, size.small, size.normal, size.large], inline = "names", group = GRP_LINES, display = display.none)
 string nameSpotInput    = input.string(NAME_AUTO, "", options = [NAME_AUTO, NAME_SESSION, NAME_END], inline = "names", group = GRP_LINES, display = display.none, tooltip = "Auto keeps a name over its session, and moves it to the end of the line once the session is far back, so it stays on screen on low timeframes.")
 
+bool   sweepShowInput   = input.bool(true, "Mark sweeps", inline = "sweep", group = GRP_SWEEP)
+color  sweepColorInput  = input.color(#FFEB3B, "", inline = "sweep", group = GRP_SWEEP)
+int    sweepBarsInput   = input.int(3, "Bars to close back", minval = 1, maxval = 50, group = GRP_SWEEP, display = display.none, tooltip = "Chart bars price has to close back inside the level, counting the bar that broke it. 1 means the same candle has to close back. Later than that is a break, not a sweep. Only the first break of each level counts.")
+
+bool   smtShowInput     = input.bool(true, "Mark SMT", inline = "smt", group = GRP_SMT)
+color  smtBullInput     = input.color(#00E676, "", inline = "smt", group = GRP_SMT)
+color  smtBearInput     = input.color(#FF5252, "", inline = "smt", group = GRP_SMT)
+string smtSymbolInput   = input.symbol("", "Compare with", group = GRP_SMT, display = display.none, tooltip = "Empty picks a partner: Nasdaq and S&P 500, gold and silver, Bitcoin and Ethereum, EURUSD and GBPUSD. For any other symbol choose one here, or no SMT is marked.")
+int    smtLengthInput   = input.int(5, "Swing length", minval = 1, maxval = 100, group = GRP_SMT, display = display.none, tooltip = "Bars on each side that a swing must beat. A mark appears this many bars after the swing. Higher means fewer marks.")
+
+bool   alertBreakInput  = input.bool(true, "Level reached", inline = "alerts", group = GRP_ALERTS)
+bool   alertSweepInput  = input.bool(true, "Sweep", inline = "alerts", group = GRP_ALERTS)
+bool   alertSmtInput    = input.bool(true, "SMT", inline = "alerts", group = GRP_ALERTS, tooltip = "Create one alert on this indicator with the condition \"Any alert() function call\".")
+
 bool   boxShowInput     = input.bool(true, "Show", inline = "box", group = GRP_TREND)
 string boxSpotInput     = input.string(position.top_right, "", options = [position.top_left, position.top_center, position.top_right, position.middle_left, position.middle_right, position.bottom_left, position.bottom_center, position.bottom_right], inline = "box", group = GRP_TREND, display = display.none)
 string boxSizeInput     = input.string(size.normal, "", options = [size.tiny, size.small, size.normal, size.large], inline = "box", group = GRP_TREND, display = display.none)
@@ -61,24 +81,41 @@ color  bearColorInput   = input.color(#FF5252, "", inline = "colors", group = GR
 color  boxColorInput    = input.color(color.new(#363A45, 85), "", inline = "colors", group = GRP_TREND)
 
 // ————— Types and state
-//@type The high and low of one time window. Every "At" field is the opening time of a chart bar, except `openedAt`.
-type SessionRange
-    bool  isOpen     // The window is open right now.
-    int   openedAt   // Time of its first intrabar.
-    int   lastAt     // Its latest chart bar, where its names sit.
-    int   lastIndex
-    float hi
-    int   hiMadeAt
-    int   hiBrokenAt // Set once price trades above the high after the window closes.
-    float lo
-    int   loMadeAt
-    int   loBrokenAt
+//@type One side of a range. Every "At" field is the opening time of a chart bar.
+type Level
+    bool  isHigh
+    float price
+    int   madeAt
+    int   brokenAt    // Set once price trades beyond the level after its window closes.
+    int   brokenIndex
+    float extreme     // Furthest price beyond the level until it settles.
+    int   extremeAt
+    bool  isSettled   // Already judged as a sweep or as a break.
 
-var SessionRange asia      = SessionRange.new()
-var SessionRange london    = SessionRange.new()
-var SessionRange newYork   = SessionRange.new()
-var SessionRange today     = SessionRange.new()
-var SessionRange yesterday = SessionRange.new()
+//@type The high and low of one time window.
+type SessionRange
+    bool  isOpen    // The window is open right now.
+    int   openedAt  // Time of its first intrabar.
+    int   lastAt    // Its latest chart bar, where its names sit.
+    int   lastIndex
+    Level hi
+    Level lo
+
+//@type The sweeps that one chart bar completes on one side.
+type SweepMark
+    string names = ""
+    float  price
+    int    at
+
+//@function A range without data yet.
+newRange() =>
+    SessionRange.new(hi = Level.new(true), lo = Level.new(false))
+
+var SessionRange asia      = newRange()
+var SessionRange london    = newRange()
+var SessionRange newYork   = newRange()
+var SessionRange today     = newRange()
+var SessionRange yesterday = newRange()
 
 var int          historyStart = na // Time of the first intrabar loaded.
 var array<line>  levelLines   = array.new<line>()
@@ -90,47 +127,137 @@ var table        trendBox     = table.new(boxSpotInput, 2, 3, border_width = 1)
 isInHours(string hours) =>
     not na(time(timeframe.period, hours, timezoneInput))
 
+//@function Whether `price` is beyond `reference`, in the direction of this side.
+method beyond(Level this, float price, float reference) =>
+    this.isHigh ? price > reference : price < reference
+
+//@function Moves the level while its window is open.
+method grow(Level this, float price) =>
+    if na(this.price) or this.beyond(price, this.price)
+        this.price  := price
+        this.madeAt := time
+
+//@function Watches for the first break after the window closes, and how far it goes.
+method watch(Level this, float price) =>
+    if na(this.brokenAt) and this.beyond(price, this.price)
+        this.brokenAt    := time
+        this.brokenIndex := bar_index
+    if not na(this.brokenAt) and not this.isSettled and (na(this.extreme) or this.beyond(price, this.extreme))
+        this.extreme   := price
+        this.extremeAt := time
+
+//@function Judges a broken level when the chart bar closes. True on the bar that completes a sweep.
+method isSwept(Level this) =>
+    bool closedBack = false
+    if barstate.isconfirmed and not na(this.brokenAt) and not this.isSettled
+        closedBack := this.beyond(this.price, close)
+        if closedBack or bar_index - this.brokenIndex + 1 >= sweepBarsInput
+            this.isSettled := true
+    closedBack
+
 //@function Feeds one intrabar to the range: it grows while its window is open, then watches for the break of each side.
 method update(SessionRange this, int barTime, float barHigh, float barLow, bool inWindow) =>
     if inWindow
         // The 24-hour check separates the days of symbols that only trade inside the window, like stocks.
         if not this.isOpen or barTime - this.openedAt >= MS_IN_DAY
-            this.isOpen     := true
-            this.openedAt   := barTime
-            this.hi         := na
-            this.lo         := na
-            this.hiBrokenAt := na
-            this.loBrokenAt := na
-        if na(this.hi) or barHigh > this.hi
-            this.hi       := barHigh
-            this.hiMadeAt := time
-        if na(this.lo) or barLow < this.lo
-            this.lo       := barLow
-            this.loMadeAt := time
+            this.isOpen   := true
+            this.openedAt := barTime
+            this.hi       := Level.new(true)
+            this.lo       := Level.new(false)
+        this.hi.grow(barHigh)
+        this.lo.grow(barLow)
         this.lastAt    := time
         this.lastIndex := bar_index
     else
         this.isOpen := false
-        if na(this.hiBrokenAt) and barHigh > this.hi
-            this.hiBrokenAt := time
-        if na(this.loBrokenAt) and barLow < this.lo
-            this.loBrokenAt := time
+        this.hi.watch(barHigh)
+        this.lo.watch(barLow)
     this
 
+//@function Sends the alert of a level that was just reached, and adds the level to `mark` if this bar completes a sweep.
+checkLevel(Level level, string name, SweepMark mark) =>
+    if alertBreakInput and level.brokenAt == time
+        alert(syminfo.ticker + ": price took " + name, alert.freq_once_per_bar)
+    if level.isSwept()
+        mark.names := mark.names == "" ? name : mark.names + ", " + name
+        if na(mark.price) or level.beyond(level.extreme, mark.price)
+            mark.price := level.extreme
+            mark.at    := level.extremeAt
+
+//@function Checks both levels of a range, unless its start is missing from the loaded history.
+method check(SessionRange this, string highName, string lowName, SweepMark highMark, SweepMark lowMark) =>
+    if this.openedAt > historyStart
+        checkLevel(this.hi, highName, highMark)
+        checkLevel(this.lo, lowName, lowMark)
+
+//@function Draws and announces the sweeps in `mark`, if there are any.
+method announce(SweepMark this, bool isHigh) =>
+    if this.names != ""
+        if sweepShowInput
+            label.new(this.at, this.price, isHigh ? this.names + "\nSweep" : "Sweep\n" + this.names, xloc.bar_time, color = color(na), style = isHigh ? label.style_label_down : label.style_label_up, textcolor = sweepColorInput, size = size.small)
+        if alertSweepInput
+            alert(syminfo.ticker + ": sweep of " + this.names, alert.freq_once_per_bar_close)
+
+//@function Whether the chart's ticker matches a regular expression.
+isTicker(string pattern) =>
+    str.match(syminfo.ticker, pattern) != ""
+
+//@function The symbol to compare with, or "" if there is no known partner.
+smtPartner() =>
+    if smtSymbolInput != ""
+        smtSymbolInput
+    else if isTicker("NAS100|NDX|US100|USTEC|^QQQ$|^M?NQ([0-9]+!|[HMUZ][0-9]+)$")
+        "OANDA:SPX500USD"
+    else if isTicker("SP500|SPX|US500|^SPY$|^M?ES([0-9]+!|[HMUZ][0-9]+)$")
+        "OANDA:NAS100USD"
+    else if isTicker("^XAUUSD|^GOLD$|^M?GC([0-9]+!|[GJMQVZ][0-9]+)$")
+        "OANDA:XAGUSD"
+    else if isTicker("^XAGUSD|^SILVER$|^SI([0-9]+!|[HKNUZ][0-9]+)$")
+        "OANDA:XAUUSD"
+    else if isTicker("^BTCUSD")
+        "COINBASE:ETHUSD"
+    else if isTicker("^ETHUSD")
+        "COINBASE:BTCUSD"
+    else if isTicker("^EURUSD")
+        "OANDA:GBPUSD"
+    else if isTicker("^GBPUSD")
+        "OANDA:EURUSD"
+    else
+        ""
+
+//@function Compares each new swing with the one before it on both symbols, and marks a divergence.
+checkSmt(bool isHigh, float swing, float otherSwing, string otherName) =>
+    var float lastSwing = na
+    var float lastOther = na
+    var int   lastIndex = na
+    if not na(swing) and barstate.isconfirmed
+        int swingIndex = bar_index - smtLengthInput
+        if (swing > lastSwing and otherSwing < lastOther) or (swing < lastSwing and otherSwing > lastOther)
+            color  smtColor = isHigh ? smtBearInput : smtBullInput
+            string smtKind  = isHigh ? "Bearish" : "Bullish"
+            if smtShowInput
+                line.new(lastIndex, lastSwing, swingIndex, swing, color = smtColor, width = 1)
+                label.new(math.round((lastIndex + swingIndex) / 2), (lastSwing + swing) / 2, "SMT", color = color(na), style = isHigh ? label.style_label_down : label.style_label_up, textcolor = smtColor, size = size.small, tooltip = smtKind + " SMT with " + otherName)
+            if alertSmtInput
+                alert(syminfo.ticker + ": " + smtKind + " SMT with " + otherName, alert.freq_once_per_bar_close)
+        lastSwing := swing
+        lastOther := otherSwing
+        lastIndex := swingIndex
+
 //@function Draws the line and the name of one level.
-drawLevel(string name, bool isHigh, float price, int madeAt, int brokenAt, SessionRange source, color levelColor) =>
-    int  endsAt = cutInput and not na(brokenAt) ? brokenAt : time
+drawLevel(string name, Level level, SessionRange source, color levelColor) =>
+    int  endsAt = cutInput and not na(level.brokenAt) ? level.brokenAt : time
     bool atEnd  = nameSpotInput == NAME_END or (nameSpotInput == NAME_AUTO and bar_index - source.lastIndex > AUTO_NAME_BARS)
-    levelLines.push(line.new(madeAt, price, endsAt, price, xloc.bar_time, color = levelColor, width = widthInput))
+    levelLines.push(line.new(level.madeAt, level.price, endsAt, level.price, xloc.bar_time, color = levelColor, width = widthInput))
     if nameShowInput
-        string nameStyle = atEnd ? label.style_label_left : isHigh ? label.style_label_down : label.style_label_up
-        levelNames.push(label.new(atEnd ? endsAt : source.lastAt, price, name, xloc.bar_time, color = color(na), style = nameStyle, textcolor = levelColor, size = nameSizeInput))
+        string nameStyle = atEnd ? label.style_label_left : level.isHigh ? label.style_label_down : label.style_label_up
+        levelNames.push(label.new(atEnd ? endsAt : source.lastAt, level.price, name, xloc.bar_time, color = color(na), style = nameStyle, textcolor = levelColor, size = nameSizeInput))
 
 //@function Draws both levels of a range, unless its start is missing from the loaded history and the levels could be wrong.
 method draw(SessionRange this, string highName, string lowName, color levelColor) =>
     if this.openedAt > historyStart
-        drawLevel(highName, true, this.hi, this.hiMadeAt, this.hiBrokenAt, this, levelColor)
-        drawLevel(lowName, false, this.lo, this.loMadeAt, this.loBrokenAt, this, levelColor)
+        drawLevel(highName, this.hi, this, levelColor)
+        drawLevel(lowName, this.lo, this, levelColor)
 
 //@function Trend of the timeframe it runs on: 1 bullish, -1 bearish, 0 undecided.
 trendDirection() =>
@@ -173,11 +300,12 @@ int    intrabarCount = math.min(100000, int(8 * 86400 / timeframe.in_seconds(int
 
 if timeframe.isintraday
     // A new day turns today's range into yesterday's. A day without bars in its window keeps the older levels.
-    if isNewDay and not na(today.hi)
+    if isNewDay and not na(today.hi.price)
         yesterday := today
-        yesterday.hiBrokenAt := na
-        yesterday.loBrokenAt := na
-        today := SessionRange.new()
+        // Fresh levels, because only breaks from the new day on count.
+        yesterday.hi := Level.new(true, today.hi.price, today.hi.madeAt)
+        yesterday.lo := Level.new(false, today.lo.price, today.lo.madeAt)
+        today := newRange()
 
     [times, highs, lows, inAsia, inLondon, inNewYork] = request.security_lower_tf(syminfo.tickerid, intrabarTf, [time, high, low, isInHours(asiaHoursInput), isInHours(londonHoursInput), isInHours(nyHoursInput)], calc_bars_count = intrabarCount)
     for [i, barTime] in times
@@ -190,6 +318,30 @@ if timeframe.isintraday
         newYork.update(barTime, barHigh, barLow, inNewYork.get(i))
         today.update(barTime, barHigh, barLow, daySourceInput == DAY_FULL or inNewYork.get(i))
         yesterday.update(barTime, barHigh, barLow, false)
+
+    SweepMark highMark = SweepMark.new()
+    SweepMark lowMark  = SweepMark.new()
+    if asiaShowInput
+        asia.check("Asia High", "Asia Low", highMark, lowMark)
+    if londonShowInput
+        london.check("London High", "London Low", highMark, lowMark)
+    if nyShowInput
+        newYork.check("NY High", "NY Low", highMark, lowMark)
+    if dayShowInput
+        yesterday.check("PDH", "PDL", highMark, lowMark)
+    highMark.announce(true)
+    lowMark.announce(false)
+
+// With no partner the request returns the chart's own symbol, which can never diverge from itself.
+string smtSymbol   = smtPartner()
+[otherHigh, otherLow] = request.security(smtSymbol, timeframe.period, [high, low], ignore_invalid_symbol = true)
+int    smtWindow   = 2 * smtLengthInput + 1 // The swing bar and the bars around it.
+float  swingHigh   = ta.pivothigh(high, smtLengthInput, smtLengthInput)
+float  swingLow    = ta.pivotlow(low, smtLengthInput, smtLengthInput)
+float  otherTop    = ta.highest(otherHigh, smtWindow)
+float  otherBottom = ta.lowest(otherLow, smtWindow)
+checkSmt(true, swingHigh, otherTop, smtSymbol)
+checkSmt(false, swingLow, otherBottom, smtSymbol)
 
 int trend1 = request.security(syminfo.tickerid, tf1Input, trendDirection())
 int trend2 = request.security(syminfo.tickerid, tf2Input, trendDirection())
