@@ -1,5 +1,5 @@
 //@version=6
-// Session highs and lows (Asia, London, New York), previous day high/low, sweeps of those levels, SMT divergence
+// Session highs and lows (Asia, London, New York), previous day high/low, New York open, sweeps of those levels, SMT divergence
 // with a second symbol, and a trend box for three timeframes.
 //
 // - A line starts at the bar that made the level and ends at the bar that breaks it. Unbroken levels run to the current bar.
@@ -11,6 +11,7 @@ indicator("Sessions H/L + PDH/PDL + Trend Box", "Sessions + Trend", overlay = tr
 
 // ————— Constants
 const int    MS_IN_DAY      = 24 * 60 * 60 * 1000
+const int    MS_IN_MINUTE   = 60 * 1000
 const int    AUTO_NAME_BARS = 60 // In "Auto", a session further back than this gets its names at the end of the lines.
 
 const string DAY_NEW_YORK   = "New York session"
@@ -39,6 +40,8 @@ color  londonColorInput = input.color(#00BCD4, "", inline = "london", group = GR
 bool   nyShowInput      = input.bool(false, "New York", inline = "ny", group = GRP_SESSIONS)
 string nyHoursInput     = input.session("0930-1600", "", inline = "ny", group = GRP_SESSIONS, display = display.none)
 color  nyColorInput     = input.color(#FF9800, "", inline = "ny", group = GRP_SESSIONS)
+bool   openShowInput    = input.bool(true, "New York open price", inline = "open", group = GRP_SESSIONS, tooltip = "The first price of the New York hours above. The line runs until the trading day ends.")
+color  openColorInput   = input.color(#FF9800, "", inline = "open", group = GRP_SESSIONS)
 string timezoneInput    = input.string("America/New_York", "Time zone", options = ["America/New_York", "Europe/London", "Asia/Jerusalem", "UTC"], group = GRP_SESSIONS, display = display.none, tooltip = "The hours above are read in this time zone. If you change it, change the hours too.")
 
 bool   dayShowInput     = input.bool(true, "PDH / PDL", inline = "day", group = GRP_DAY)
@@ -53,7 +56,7 @@ bool   nameShowInput    = input.bool(true, "Names", inline = "names", group = GR
 string nameSizeInput    = input.string(size.normal, "", options = [size.tiny, size.small, size.normal, size.large], inline = "names", group = GRP_LINES, display = display.none)
 string nameSpotInput    = input.string(NAME_AUTO, "", options = [NAME_AUTO, NAME_SESSION, NAME_END], inline = "names", group = GRP_LINES, display = display.none, tooltip = "Auto keeps a name over its session, and moves it to the end of the line once the session is far back, so it stays on screen on low timeframes.")
 
-bool   sweepShowInput   = input.bool(true, "Mark sweeps", inline = "sweep", group = GRP_SWEEP)
+bool   sweepShowInput   = input.bool(false, "Mark sweeps", inline = "sweep", group = GRP_SWEEP)
 color  sweepColorInput  = input.color(#FFEB3B, "", inline = "sweep", group = GRP_SWEEP)
 int    sweepBarsInput   = input.int(3, "Bars to close back", minval = 1, maxval = 50, group = GRP_SWEEP, display = display.none, tooltip = "Chart bars price has to close back inside the level, counting the bar that broke it. 1 means the same candle has to close back. Later than that is a break, not a sweep. Only the first break of each level counts.")
 
@@ -61,10 +64,11 @@ bool   smtShowInput     = input.bool(true, "Mark SMT", inline = "smt", group = G
 color  smtBullInput     = input.color(#00E676, "", inline = "smt", group = GRP_SMT)
 color  smtBearInput     = input.color(#FF5252, "", inline = "smt", group = GRP_SMT)
 string smtSymbolInput   = input.symbol("", "Compare with", group = GRP_SMT, display = display.none, tooltip = "Empty picks a partner: Nasdaq and S&P 500, gold and silver, Bitcoin and Ethereum, EURUSD and GBPUSD. For any other symbol choose one here, or no SMT is marked.")
+int    smtMinutesInput  = input.int(60, "Keep marks for (minutes)", minval = 1, group = GRP_SMT, display = display.none, tooltip = "Counted from the moment a mark appears. Older marks are removed.")
 int    smtLengthInput   = input.int(5, "Swing length", minval = 1, maxval = 100, group = GRP_SMT, display = display.none, tooltip = "Bars on each side that a swing must beat. A mark appears this many bars after the swing. Higher means fewer marks.")
 
 bool   alertBreakInput  = input.bool(true, "Level reached", inline = "alerts", group = GRP_ALERTS)
-bool   alertSweepInput  = input.bool(true, "Sweep", inline = "alerts", group = GRP_ALERTS)
+bool   alertSweepInput  = input.bool(false, "Sweep", inline = "alerts", group = GRP_ALERTS)
 bool   alertSmtInput    = input.bool(true, "SMT", inline = "alerts", group = GRP_ALERTS, tooltip = "Create one alert on this indicator with the condition \"Any alert() function call\".")
 
 bool   boxShowInput     = input.bool(true, "Show", inline = "box", group = GRP_TREND)
@@ -118,6 +122,11 @@ var SessionRange today     = newRange()
 var SessionRange yesterday = newRange()
 
 var int          historyStart = na // Time of the first intrabar loaded.
+var float        nyOpenPrice  = na // Today's New York open, and the chart bar it is in.
+var int          nyOpenAt     = na
+var array<line>  smtLines     = array.new<line>()
+var array<label> smtLabels    = array.new<label>()
+var array<int>   smtTimes     = array.new<int>() // When each SMT mark appeared.
 var array<line>  levelLines   = array.new<line>()
 var array<label> levelNames   = array.new<label>()
 var table        trendBox     = table.new(boxSpotInput, 2, 3, border_width = 1)
@@ -236,13 +245,21 @@ checkSmt(bool isHigh, float swing, float otherSwing, string otherName) =>
             color  smtColor = isHigh ? smtBearInput : smtBullInput
             string smtKind  = isHigh ? "Bearish" : "Bullish"
             if smtShowInput
-                line.new(lastIndex, lastSwing, swingIndex, swing, color = smtColor, width = 1)
-                label.new(math.round((lastIndex + swingIndex) / 2), (lastSwing + swing) / 2, "SMT", color = color(na), style = isHigh ? label.style_label_down : label.style_label_up, textcolor = smtColor, size = size.small, tooltip = smtKind + " SMT with " + otherName)
+                smtTimes.push(time_close)
+                smtLines.push(line.new(lastIndex, lastSwing, swingIndex, swing, color = smtColor, width = 1))
+                smtLabels.push(label.new(math.round((lastIndex + swingIndex) / 2), (lastSwing + swing) / 2, "SMT", color = color(na), style = isHigh ? label.style_label_down : label.style_label_up, textcolor = smtColor, size = size.small, tooltip = smtKind + " SMT with " + otherName))
             if alertSmtInput
                 alert(syminfo.ticker + ": " + smtKind + " SMT with " + otherName, alert.freq_once_per_bar_close)
         lastSwing := swing
         lastOther := otherSwing
         lastIndex := swingIndex
+
+//@function Removes the SMT marks that are too old.
+removeOldSmt() =>
+    while smtTimes.size() > 0 and time - smtTimes.first() >= smtMinutesInput * MS_IN_MINUTE
+        smtTimes.shift()
+        line.delete(smtLines.shift())
+        label.delete(smtLabels.shift())
 
 //@function Draws the line and the name of one level.
 drawLevel(string name, Level level, SessionRange source, color levelColor) =>
@@ -306,8 +323,10 @@ if timeframe.isintraday
         yesterday.hi := Level.new(true, today.hi.price, today.hi.madeAt)
         yesterday.lo := Level.new(false, today.lo.price, today.lo.madeAt)
         today := newRange()
+    if isNewDay
+        nyOpenPrice := na
 
-    [times, highs, lows, inAsia, inLondon, inNewYork] = request.security_lower_tf(syminfo.tickerid, intrabarTf, [time, high, low, isInHours(asiaHoursInput), isInHours(londonHoursInput), isInHours(nyHoursInput)], calc_bars_count = intrabarCount)
+    [times, opens, highs, lows, inAsia, inLondon, inNewYork] = request.security_lower_tf(syminfo.tickerid, intrabarTf, [time, open, high, low, isInHours(asiaHoursInput), isInHours(londonHoursInput), isInHours(nyHoursInput)], calc_bars_count = intrabarCount)
     for [i, barTime] in times
         if na(historyStart)
             historyStart := barTime
@@ -316,6 +335,9 @@ if timeframe.isintraday
         asia.update(barTime, barHigh, barLow, inAsia.get(i))
         london.update(barTime, barHigh, barLow, inLondon.get(i))
         newYork.update(barTime, barHigh, barLow, inNewYork.get(i))
+        if newYork.openedAt == barTime and barTime > historyStart
+            nyOpenPrice := opens.get(i)
+            nyOpenAt    := time
         today.update(barTime, barHigh, barLow, daySourceInput == DAY_FULL or inNewYork.get(i))
         yesterday.update(barTime, barHigh, barLow, false)
 
@@ -342,6 +364,7 @@ float  otherTop    = ta.highest(otherHigh, smtWindow)
 float  otherBottom = ta.lowest(otherLow, smtWindow)
 checkSmt(true, swingHigh, otherTop, smtSymbol)
 checkSmt(false, swingLow, otherBottom, smtSymbol)
+removeOldSmt()
 
 int trend1 = request.security(syminfo.tickerid, tf1Input, trendDirection())
 int trend2 = request.security(syminfo.tickerid, tf2Input, trendDirection())
@@ -365,6 +388,10 @@ if barstate.islast
         newYork.draw("NY High", "NY Low", nyColorInput)
     if dayShowInput
         yesterday.draw("PDH", "PDL", dayColorInput)
+    if openShowInput and not na(nyOpenPrice)
+        levelLines.push(line.new(nyOpenAt, nyOpenPrice, time, nyOpenPrice, xloc.bar_time, color = openColorInput, style = line.style_dashed, width = widthInput))
+        if nameShowInput
+            levelNames.push(label.new(time, nyOpenPrice, "NY Open", xloc.bar_time, color = color(na), style = label.style_label_left, textcolor = openColorInput, size = nameSizeInput))
 
     if boxShowInput
         fillRow(0, tf1Input, trend1)
