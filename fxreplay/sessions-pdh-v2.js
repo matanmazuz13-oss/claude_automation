@@ -29,7 +29,7 @@ const MINUTE = 60000;
 const DAY = 86400000;
 
 // Kept between candles: everything known from closed candles, and the candle that is still forming.
-var store = { state: null, bar: null };
+var store = { state: null, lastCandle: null };
 
 // Asks the engine to load enough candles for yesterday's session, also on a 1-minute chart.
 ta.sma(close, 3000);
@@ -48,10 +48,10 @@ const isNyDst = (ms) => {
 };
 const nyTime = (ms) => ms - (isNyDst(ms) ? 4 : 5) * 60 * MINUTE;
 const nyMinute = (ms) => Math.floor((((nyTime(ms) % DAY) + DAY) % DAY) / MINUTE);
-const clock = (value) => parseInt(value.slice(0, 2), 10) * 60 + parseInt(value.slice(2, 4), 10);
+const hhmmToMinutes = (value) => parseInt(value.slice(0, 2), 10) * 60 + parseInt(value.slice(2, 4), 10);
 const isInHours = (minute, hours) => {
-  const from = clock(hours);
-  const to = clock(hours.split('-')[1]);
+  const from = hhmmToMinutes(hours);
+  const to = hhmmToMinutes(hours.split('-')[1]);
   return from < to ? minute >= from && minute < to : minute >= from || minute < to;
 };
 
@@ -62,26 +62,26 @@ const newState = () => ({
   day: null, newDay: false, nyOpen: null, first: null,
 });
 
-const updateRange = (range, bar, inside) => {
+const updateRange = (range, candleData, inside) => {
   if (inside) {
-    if (!range.open || bar.ms - range.since >= DAY) {
-      Object.assign(range, newRange(), { open: true, since: bar.ms });
+    if (!range.open || candleData.ms - range.since >= DAY) {
+      Object.assign(range, newRange(), { open: true, since: candleData.ms });
     }
-    if (range.hi === null || bar.high > range.hi) { range.hi = bar.high; range.hiAt = bar.time; }
-    if (range.lo === null || bar.low < range.lo) { range.lo = bar.low; range.loAt = bar.time; }
-    range.last = bar.time;
+    if (range.hi === null || candleData.high > range.hi) { range.hi = candleData.high; range.hiAt = candleData.time; }
+    if (range.lo === null || candleData.low < range.lo) { range.lo = candleData.low; range.loAt = candleData.time; }
+    range.last = candleData.time;
     return;
   }
   range.open = false;
-  if (range.hi !== null && range.hiEnd === null && bar.high > range.hi) range.hiEnd = bar.time;
-  if (range.lo !== null && range.loEnd === null && bar.low < range.lo) range.loEnd = bar.time;
+  if (range.hi !== null && range.hiEnd === null && candleData.high > range.hi) range.hiEnd = candleData.time;
+  if (range.lo !== null && range.loEnd === null && candleData.low < range.lo) range.loEnd = candleData.time;
 };
 
-const step = (before, bar) => {
+const step = (before, candleData) => {
   const s = JSON.parse(JSON.stringify(before));
-  if (s.first === null) s.first = bar.ms;
-  const minute = nyMinute(bar.ms);
-  const day = Math.floor((nyTime(bar.ms) - DAY_START * MINUTE) / DAY);
+  if (s.first === null) s.first = candleData.ms;
+  const minute = nyMinute(candleData.ms);
+  const day = Math.floor((nyTime(candleData.ms) - DAY_START * MINUTE) / DAY);
   s.newDay = false;
   if (s.day !== null && s.day !== day) {
     s.nyOpen = null;
@@ -94,12 +94,12 @@ const step = (before, bar) => {
   s.day = day;
 
   const inNy = isInHours(minute, NY_HOURS);
-  if (minute === clock(NY_HOURS)) s.nyOpen = bar.open;
-  updateRange(s.asia, bar, isInHours(minute, ASIA_HOURS));
-  updateRange(s.london, bar, isInHours(minute, LONDON_HOURS));
-  updateRange(s.ny, bar, inNy);
-  updateRange(s.today, bar, fullDay || inNy);
-  updateRange(s.yesterday, bar, false);
+  if (minute === hhmmToMinutes(NY_HOURS)) s.nyOpen = candleData.open;
+  updateRange(s.asia, candleData, isInHours(minute, ASIA_HOURS));
+  updateRange(s.london, candleData, isInHours(minute, LONDON_HOURS));
+  updateRange(s.ny, candleData, inNy);
+  updateRange(s.today, candleData, fullDay || inNy);
+  updateRange(s.yesterday, candleData, false);
   return s;
 };
 
@@ -113,26 +113,26 @@ const drawNames = (highName, lowName, range, first, lineColor, isShown) => {
   rectangle.create(range.loAt, range.lo, range.last, range.lo, { color: lineColor, fillColor: 'rgba(0, 0, 0, 0)', text: lowName });
 };
 
-const drawLevels = (highName, lowName, range, first, bar, lineColor, isShown) => {
+const drawLevels = (highName, lowName, range, first, candleData, lineColor, isShown) => {
   const ready = isShown && isReady(range, first);
-  const isAlive = (end) => ready && (end === null || end === bar.time);
+  const isAlive = (end) => ready && (end === null || end === candleData.time);
   plot(isAlive(range.hiEnd) ? range.hi : NaN, { title: highName, color: lineColor });
   plot(isAlive(range.loEnd) ? range.lo : NaN, { title: lowName, color: lineColor });
 };
 
 // ————— Main
-const bar = { time: time(0), ms: toMs(time(0)) + timeShift * 60 * MINUTE, open: open(0), high: high(0), low: low(0), close: close(0) };
+const candleData = { time: time(0), ms: toMs(time(0)) + timeShift * 60 * MINUTE, open: open(0), high: high(0), low: low(0), close: close(0) };
 
-if (store.state === null || (store.bar !== null && bar.time < store.bar.time)) {
+if (store.state === null || (store.lastCandle !== null && candleData.time < store.lastCandle.time)) {
   store.state = newState();
-  store.bar = null;
+  store.lastCandle = null;
 }
-if (store.bar !== null && bar.time > store.bar.time) store.state = step(store.state, store.bar);
-const isNewBar = store.bar === null || bar.time > store.bar.time;
-store.bar = bar;
+if (store.lastCandle !== null && candleData.time > store.lastCandle.time) store.state = step(store.state, store.lastCandle);
+const isNewBar = store.lastCandle === null || candleData.time > store.lastCandle.time;
+store.lastCandle = candleData;
 
 const before = store.state;
-const now = step(before, bar);
+const now = step(before, candleData);
 
 if (isNewBar) {
   // A session is named once, on the first candle after it closes.
@@ -142,8 +142,8 @@ if (isNewBar) {
   drawNames('PDH', 'PDL', now.yesterday, now.first, DAY_COLOR, showDay && now.newDay);
 }
 
-drawLevels('Asia High', 'Asia Low', now.asia, now.first, bar, ASIA_COLOR, showAsia);
-drawLevels('London High', 'London Low', now.london, now.first, bar, LONDON_COLOR, showLondon);
-drawLevels('NY High', 'NY Low', now.ny, now.first, bar, NY_COLOR, showNy);
-drawLevels('PDH', 'PDL', now.yesterday, now.first, bar, DAY_COLOR, showDay);
+drawLevels('Asia High', 'Asia Low', now.asia, now.first, candleData, ASIA_COLOR, showAsia);
+drawLevels('London High', 'London Low', now.london, now.first, candleData, LONDON_COLOR, showLondon);
+drawLevels('NY High', 'NY Low', now.ny, now.first, candleData, NY_COLOR, showNy);
+drawLevels('PDH', 'PDL', now.yesterday, now.first, candleData, DAY_COLOR, showDay);
 plot(showOpen && now.nyOpen !== null ? now.nyOpen : NaN, { title: 'NY Open', color: NY_COLOR });
